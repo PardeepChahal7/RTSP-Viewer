@@ -261,7 +261,7 @@ test('default RTSP path candidates', () => {
 
 /* A fake camera: Digest auth, 404 on the h265 path so the relay has to fall
  * back, TCP-interleaved H.265 + AAC once PLAY is received. */
-function fakeCamera({ user, pass, realm = 'RTSP camera' }) {
+function fakeCamera({ user, pass, realm = 'RTSP camera', sdp = CAMERA_SDP }) {
     const nonce = crypto.randomBytes(8).toString('hex');
     const state = { describes: [], teardown: false, socket: null, frames: 0 };
     const server = net.createServer((socket) => {
@@ -294,7 +294,7 @@ function fakeCamera({ user, pass, realm = 'RTSP camera' }) {
                     })();
                     if (!want) { reply('401 Unauthorized', `WWW-Authenticate: Digest realm="${realm}", nonce="${nonce}"\r\n`); continue; }
                     if (url.endsWith('/h265Preview_01_main')) { reply('404 Not Found'); continue; }
-                    reply('200 OK', `Content-Base: ${url}/\r\nContent-Type: application/sdp\r\n`, CAMERA_SDP);
+                    reply('200 OK', `Content-Base: ${url}/\r\nContent-Type: application/sdp\r\n`, sdp);
                     continue;
                 }
                 if (method === 'SETUP') { reply('200 OK', `Session: 7A3F;timeout=60\r\nTransport: ${headers.transport}\r\n`); continue; }
@@ -501,4 +501,67 @@ test('relay: several cameras at once, in separate slots', async () => {
         cams.forEach((c) => { c.server.close(); if (c.state.socket) c.state.socket.destroy(); });
         Object.keys(relay.sessions).forEach((k) => relay.sessions[k].stop());
     }
+});
+
+
+// ---------------------------------------------------------------- probe: status and stream info without playing
+
+const { h264Sps, h265Sps } = require('./lib/sps-builder.js');
+
+test('picture size from an H.264 SPS, with cropping and a high profile', () => {
+    assert.deepStrictEqual(relay.h264SpsSize(h264Sps()), { width: 1920, height: 1080 });
+    assert.deepStrictEqual(relay.h264SpsSize(h264Sps({ profile: 100, widthMbs: 80, heightMbs: 45, cropBottom: 0 })), { width: 1280, height: 720 });
+    assert.deepStrictEqual(relay.h264SpsSize(h264Sps({ profile: 66, widthMbs: 40, heightMbs: 23, cropBottom: 4 })), { width: 640, height: 360 });
+});
+
+test('picture size from an H.265 SPS', () => {
+    assert.deepStrictEqual(relay.h265SpsSize(h265Sps()), { width: 2560, height: 1440 });
+    assert.deepStrictEqual(relay.videoSize('H265', [Buffer.from([0x40, 0x01, 1]), h265Sps({ width: 3840, height: 2160 })]), { width: 3840, height: 2160 });
+    assert.strictEqual(relay.videoSize('H264', [Buffer.from([0x68, 0xCE])]), null, 'no SPS, no size');
+});
+
+const h264Sdp = (sps) => ['v=0', 's=x', 't=0 0', 'm=video 0 RTP/AVP 96', 'a=rtpmap:96 H264/90000', 'a=control:track1',
+    'a=fmtp:96 packetization-mode=1;sprop-parameter-sets=' + sps.toString('base64') + ',aM48gA==', ''].join('\r\n');
+const probeVia = (base, cam, extra = {}) => post(base, '/probe', Object.assign({ host: '127.0.0.1', port: cam.port, user: 'a', pass: 'b', channel: 0, stream: 'sub' }, extra));
+
+test('relay /probe: online with codec and size, and the camera sees no viewer', async () => {
+    const cam = await fakeCamera({ user: 'a', pass: 'b', sdp: h264Sdp(h264Sps()) });
+    const relayServer = http.createServer(relay.handle);
+    await new Promise((resolve) => relayServer.listen(0, '127.0.0.1', resolve));
+    const base = 'http://127.0.0.1:' + relayServer.address().port;
+    try {
+        const r = await probeVia(base, cam, { path: '/live' });
+        assert.strictEqual(r.json.state, 'online');
+        assert.deepStrictEqual(r.json.video, { codec: 'H264', width: 1920, height: 1080 });
+        await sleep(100);
+        assert.strictEqual(cam.state.frames, 0, 'DESCRIBE only: nothing was played');
+        assert.ok(!relay.sessions.test, 'no session was created');
+    } finally { relayServer.close(); cam.server.close(); if (cam.state.socket) cam.state.socket.destroy(); }
+});
+
+test('relay /probe: a wrong password still means the camera is there', async () => {
+    const cam = await fakeCamera({ user: 'a', pass: 'right' });
+    const relayServer = http.createServer(relay.handle);
+    await new Promise((resolve) => relayServer.listen(0, '127.0.0.1', resolve));
+    const base = 'http://127.0.0.1:' + relayServer.address().port;
+    try {
+        const r = await probeVia(base, cam, { pass: 'wrong', path: '/live' });
+        assert.strictEqual(r.json.state, 'online');
+        assert.strictEqual(r.json.code, 'auth');
+    } finally { relayServer.close(); cam.server.close(); if (cam.state.socket) cam.state.socket.destroy(); }
+});
+
+test('relay /probe: nothing listening means offline', async () => {
+    const closed = net.createServer();
+    await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve));
+    const port = closed.address().port;
+    closed.close();
+    await sleep(20);
+    const relayServer = http.createServer(relay.handle);
+    await new Promise((resolve) => relayServer.listen(0, '127.0.0.1', resolve));
+    try {
+        const r = await probeVia('http://127.0.0.1:' + relayServer.address().port, { port });
+        assert.strictEqual(r.json.state, 'offline');
+        assert.strictEqual(r.json.code, 'unreachable');
+    } finally { relayServer.close(); }
 });
