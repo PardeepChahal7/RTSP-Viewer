@@ -55,9 +55,15 @@
     var TEST_SLOT = 'test';                            // relay slot used by Test connection
     var TEST_TIMEOUT_MS = 15000;
     var PROBE_MS = 60000;                              // how often every camera is checked while the camera screen is open
-    var PROBE_FIRST_MS = 1500;                         // the first check waits a moment, so live tiles start first
+    var PROBE_FIRST_MS = typeof window.RTSP_PROBE_FIRST_MS === 'number' ? window.RTSP_PROBE_FIRST_MS : 8000;   // the first check waits, so the first live tile and the relay start undisturbed
     var PROBE_GAP_MS = 300;                            // between two cameras
     var PROBE_TIMEOUT_MS = 7000;
+    var LOG_KEY = STORAGE_PREFIX + 'log';              // Diagnostics: the events of this session
+    var LOG_PREV_KEY = STORAGE_PREFIX + 'log-previous'; // ... and of the one before it, kept when that one did not end on purpose
+    var CLEAN_KEY = STORAGE_PREFIX + 'clean-exit';     // '0' while the app runs, '1' once it was closed on purpose
+    var LOG_MAX = 100;
+    var LIVE_RETRIES = typeof window.RTSP_LIVE_RETRIES === 'number' ? window.RTSP_LIVE_RETRIES : 2;   // a tile that fails early tries again by itself
+    var LIVE_RETRY_WAIT_MS = 1500;
     var SEEN_SAVE_MS = 30000;                          // how often "last seen online" is written to storage while a tile runs
     var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -151,6 +157,9 @@
         camSettings: document.getElementById('cam-settings'),
         settings: document.getElementById('settings'),
         settingsItems: document.getElementById('settings-items'),
+        log: document.getElementById('view-log'),
+        logSub: document.getElementById('log-sub'),
+        logText: document.getElementById('log-text'),
         update: document.getElementById('view-update'),
         updateTitle: document.getElementById('update-title'),
         updateSub: document.getElementById('update-sub'),
@@ -200,6 +209,11 @@
     var idCounter = 0;
     var probeTimer = null;          // the next round of status checks
     var probeRun = 0;               // bumps on every start and stop, so late answers do nothing
+    var logLines = [];              // { t, m } of this session, newest last
+    var logTimer = null;
+    var previousLog = [];           // the previous session's lines, only when it did not end on purpose
+    var previousCrashed = false;
+    var relayStarting = null;       // callbacks waiting on a relay launch that is already under way
     var relayCanProbe = true;       // false when there is no relay, or an older one that has no /probe
     var camPage = 0;                // page of the camera screen (tiles beyond the view size go to the next page)
     var tileGeo = null;             // where the 16:9 picture sits inside a tile
@@ -266,6 +280,74 @@
             cam.name = cam.host;
         }
         return cam;
+    }
+
+    // ---- Diagnostics: what the app did, kept on the TV so that a session that ended badly leaves a trail
+
+    function readLog(key) {
+        try {
+            var data = JSON.parse(window.localStorage.getItem(key) || '[]');
+            return Array.isArray(data) ? data : [];
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function flushLog() {
+        clearTimeout(logTimer);
+        logTimer = null;
+        try {
+            window.localStorage.setItem(LOG_KEY, JSON.stringify(logLines));
+        } catch (e) {
+            // Storage unavailable: the log lasts until the app closes.
+        }
+    }
+
+    function logEvent(message) {
+        logLines.push({ t: Date.now(), m: String(message).slice(0, 160) });
+        if (logLines.length > LOG_MAX) {
+            logLines.shift();
+        }
+        if (!logTimer) {
+            logTimer = setTimeout(flushLog, 800);   // not on every event: storage is slow on a TV
+        }
+    }
+
+    function startLog() {
+        var clean = null;
+        try {
+            clean = window.localStorage.getItem(CLEAN_KEY);
+            window.localStorage.setItem(CLEAN_KEY, '0');
+        } catch (e) {
+            // Ignore.
+        }
+        var before = readLog(LOG_KEY);
+        previousCrashed = clean === '0';
+        previousLog = previousCrashed ? before : [];
+        try {
+            window.localStorage.setItem(LOG_PREV_KEY, JSON.stringify(previousLog));
+        } catch (e) {
+            // Ignore.
+        }
+        logEvent('started ' + APP_VERSION + (previousCrashed ? ' (the previous session did not end cleanly)' : ''));
+        var lastHeap = 0;
+        setInterval(function () {
+            // Chromium builds report the JavaScript heap: a number that keeps climbing points at a leak.
+            var memory = window.performance && window.performance.memory;
+            if (memory && Math.abs(memory.usedJSHeapSize - lastHeap) > 2 * 1024 * 1024) {
+                lastHeap = memory.usedJSHeapSize;
+                logEvent('heap ' + Math.round(lastHeap / 1048576) + ' MB');
+            }
+        }, 5000);
+    }
+
+    function markCleanExit(clean) {
+        flushLog();
+        try {
+            window.localStorage.setItem(CLEAN_KEY, clean ? '1' : '0');
+        } catch (e) {
+            // Ignore.
+        }
     }
 
     // null when never chosen (a 1.0.0 per-camera "connect on launch" is then carried over), '' for off.
@@ -1164,6 +1246,8 @@
         el.player.classList.toggle('hidden', name !== 'player');
         el.about.classList.toggle('hidden', name !== 'about');
         el.update.classList.toggle('hidden', name !== 'update');
+        el.log.classList.toggle('hidden', name !== 'log');
+        logEvent('screen: ' + name);
         if (name === 'cameras') {
             startProbing();
         } else {
@@ -1223,6 +1307,46 @@
         if (back) {
             openSettings(true);
         }
+    }
+
+    function formatLog(lines, count) {
+        var two = function (n) { return (n < 10 ? '0' : '') + n; };
+        return lines.slice(-count).map(function (line) {
+            var d = new Date(line.t);
+            return two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds()) + '  ' + line.m;
+        }).join('\n');
+    }
+
+    function openDiagnostics(fromSettings) {
+        returnToSettings = fromSettings === true;
+        closeSettings();
+        showView('log');
+        var text;
+        if (previousCrashed) {
+            text = 'PREVIOUS SESSION, ended unexpectedly. Its last events:\n' +
+                (previousLog.length ? formatLog(previousLog, 14) : '(none were saved: it ended within a second of starting)') +
+                '\n\nTHIS SESSION:\n' + formatLog(logLines, 12);
+        } else {
+            text = 'THIS SESSION:\n' + formatLog(logLines, 28);
+        }
+        el.logSub.textContent = 'Version ' + appVersion() + (previousCrashed ? '  ·  the last session ended unexpectedly' : '');
+        el.logText.textContent = text;
+    }
+
+    function handleLogKey(event) {
+        switch (event.keyCode) {
+            case KEY.RETURN:
+            case KEY.ENTER:
+            case KEY.BLUE:
+                leaveSubScreen();
+                break;
+            case KEY.EXIT:
+                exitApp();
+                break;
+            default:
+                return;
+        }
+        event.preventDefault();
     }
 
     // ---- Check for updates: ask GitHub for the newest release; if it is newer, show QR codes for it
@@ -1356,6 +1480,7 @@
     }
 
     function exitApp() {
+        markCleanExit(true);
         stopLiveTiles();
         stopRelaySession();
         try {
@@ -2217,9 +2342,15 @@
             }
         };
         var needsRelay = queue.some(function (i) { return cameras[i].mode === 'rtsp'; });
+        logEvent('status check of ' + queue.length + ' cameras');
         var go = function () {
             (function next() {
                 if (run !== probeRun || currentView !== 'cameras') {
+                    return;
+                }
+                if (liveTiles.some(function (e) { return !e.live && !e.failed; })) {
+                    // A tile is still connecting: leave the cameras alone until it has settled.
+                    probeTimer = setTimeout(next, 2000);
                     return;
                 }
                 if (!queue.length) {
@@ -2248,12 +2379,12 @@
         };
         if (needsRelay) {
             relayCanProbe = true;
-            ensureRelay(function (err) {
+            relayIsUp(function (up) {
                 if (run !== probeRun) {
                     return;
                 }
-                if (err) {
-                    relayCanProbe = false;   // no relay on this TV or it did not start: HTTP-FLV cameras are still probed
+                if (!up) {
+                    relayCanProbe = false;   // not running (yet): RTSP cameras wait for the next round. Never started from here.
                 }
                 go();
             });
@@ -2270,7 +2401,8 @@
         { id: 'online', label: 'Online status', type: 'switch' },
         { id: 'badge', label: 'Stream badge', type: 'switch' },
         { id: 'launch', label: 'Open camera on launch', type: 'select' },
-        { id: 'update', label: 'Check for updates', type: 'action', gap: true },
+        { id: 'diag', label: 'Diagnostics', type: 'action', gap: true },
+        { id: 'update', label: 'Check for updates', type: 'action' },
         { id: 'about', label: 'About', type: 'action' }
     ];
     var MENU_ROWS = 6;              // how many options the dropdown shows at once
@@ -2398,9 +2530,15 @@
                 settingsFocus = i;
                 changeSetting(i, 1);
             });
-            el.settingsItems.appendChild(row);
             if (item.id === 'launch' && launchOpen) {
-                el.settingsItems.appendChild(renderLaunchMenu());
+                // The list floats over the items below it (a dropdown), so nothing is pushed off the panel.
+                var slot = document.createElement('div');
+                slot.className = 'set-slot';
+                slot.appendChild(row);
+                slot.appendChild(renderLaunchMenu());
+                el.settingsItems.appendChild(slot);
+            } else {
+                el.settingsItems.appendChild(row);
             }
         });
     }
@@ -2430,6 +2568,7 @@
     // direction: 1 (right / OK) or -1 (left)
     function changeSetting(i, direction) {
         var id = SETTINGS_ITEMS[i].id;
+        logEvent('setting: ' + id);
         if (id === 'grow') {
             focusGrow = !focusGrow;
             saveFlag(GROW_KEY, focusGrow);
@@ -2456,6 +2595,9 @@
             if (direction === 1) {
                 openLaunchMenu();   // the list opens under the item; it is picked from there
             }
+            return;
+        } else if (direction === 1 && id === 'diag') {
+            openDiagnostics(true);
             return;
         } else if (direction === 1 && id === 'update') {
             openUpdate(true);
@@ -2893,8 +3035,52 @@
         });
     }
 
+    // A tile that fails for a reason that can pass (the relay still starting, a stream that stalled) tries again by
+    // itself, a couple of times, instead of waiting for the person to highlight another tile and come back.
+    var RETRY_REASONS = /^(relay|stream error|video error|TV would not|no picture|camera error|player error)/;
+
+    function restartTile(entry) {
+        var cam = tileCamera(entry);
+        if (!cam) {
+            return;
+        }
+        if (cam.mode === 'rtsp') {
+            startRelayTile(entry.run, entry, cam);
+        } else {
+            attachTilePlayer(entry.run, entry, buildStreamUrl(tileSettings(cam)), 'flv');
+        }
+    }
+
+    function tryAgain(entry, reason) {
+        if (!tileCamera(entry) || entry.run !== liveRun || entry.attempts >= LIVE_RETRIES || currentView !== 'cameras' || !RETRY_REASONS.test(reason)) {
+            return false;
+        }
+        entry.attempts += 1;
+        logEvent('tile ' + entry.index + ' retry ' + entry.attempts + ': ' + reason);
+        releaseTilePlayer(entry);
+        if (entry.relay) {
+            entry.relay = false;
+            relayRequest('POST', '/stop?slot=' + entry.slot, {}, function () {});
+        }
+        entry.live = false;
+        entry.failed = false;
+        entry.tile.classList.remove('has-thumb');
+        setThumbNote(entry.tile, 'Connecting… (try ' + (entry.attempts + 1) + ')');
+        var run = entry.run;
+        setTimeout(function () {
+            if (run === liveRun && liveTiles.indexOf(entry) >= 0 && !entry.live && !entry.failed) {
+                restartTile(entry);
+            }
+        }, LIVE_RETRY_WAIT_MS);
+        return true;
+    }
+
     // offline: the camera itself did not answer (as opposed to the TV being unable to show it).
     function liveFail(entry, reason, offline) {
+        if (tryAgain(entry, reason)) {
+            return;
+        }
+        logEvent('tile ' + entry.index + ' failed: ' + reason);
         entry.failed = true;
         releaseTilePlayer(entry);
         if (entry.relay) {
@@ -3035,8 +3221,9 @@
         if (!cam || !tile) {
             return;
         }
-        var entry = { tile: tile, index: index, camId: cam.id, slot: 't' + index, player: null, video: null, relay: false, live: false, codec: '' };
+        var entry = { tile: tile, index: index, camId: cam.id, slot: 't' + index, player: null, video: null, relay: false, live: false, codec: '', run: run, attempts: 0 };
         liveTiles.push(entry);
+        logEvent('tile ' + index + ' start: ' + cameraLabel(cam));
         lastLiveIndex = index;
         setLiveGuard(true);
         if (cam.mode === 'rtsp') {
@@ -3070,7 +3257,7 @@
                     return;
                 }
                 if (err2 || !data.ok) {
-                    liveFail(entry, err2 ? 'relay not answering' : (data.error || 'relay refused'));
+                    liveFail(entry, err2 ? 'relay not answering' : 'relay refused' + (data.error ? ': ' + data.error : ''));
                     return;
                 }
                 if (data.slot !== entry.slot) {
@@ -3135,6 +3322,7 @@
             return;
         }
         entry.live = true;
+        logEvent('tile ' + entry.index + ' live' + (entry.attempts ? ' (after ' + entry.attempts + ' retries)' : ''));
         clearInterval(entry.poll);
         entry.tile.classList.add('has-thumb');
         setThumbNote(entry.tile, '');
@@ -3554,26 +3742,40 @@
     }
 
     // Make sure the relay answers; launch it if it is not running yet.
+    // Several things ask for the relay at start-up (the first live tile, a test, the status checks). They share one
+    // launch: starting a service that is already starting can restart it and drop what had just begun.
     function ensureRelay(cb) {
+        if (relayStarting) {
+            relayStarting.push(cb);
+            return;
+        }
+        relayStarting = [cb];
+        var finish = function (err) {
+            var waiting = relayStarting;
+            relayStarting = null;
+            logEvent(err ? 'relay: ' + err.message : 'relay ready');
+            waiting.forEach(function (fn) { fn(err); });
+        };
         relayRequest('GET', '/ping', null, function (err, data) {
             if (!err && data.ok) {
-                cb(null);
+                finish(null);
                 return;
             }
+            logEvent('relay not answering: launching it');
             launchRelayService(function (launchErr) {
                 var tries = 0;
                 (function poll() {
                     relayRequest('GET', '/ping', null, function (err2, data2) {
                         if (!err2 && data2.ok) {
-                            cb(null);
+                            finish(null);
                             return;
                         }
                         if (++tries >= RELAY_LAUNCH_TRIES) {
                             var name = launchErr ? String(launchErr.name || launchErr.message || '') : '';
                             if (/NotFound/i.test(name)) {
-                                cb(new Error('RTSP mode needs the full package (RTSPViewer.wgt, 2018 and newer TVs). This installation has no relay service.'));
+                                finish(new Error('RTSP mode needs the full package (RTSPViewer.wgt, 2018 and newer TVs). This installation has no relay service.'));
                             } else {
-                                cb(new Error('The relay service did not start' + (name ? ' (' + name + ')' : '') + '.'));
+                                finish(new Error('The relay service did not start' + (name ? ' (' + name + ')' : '') + '.'));
                             }
                             return;
                         }
@@ -3582,6 +3784,15 @@
                 }());
             });
         });
+    }
+
+    // Is the relay running right now? Asks only: never launches it (that is for a tile or a test that needs it).
+    function relayIsUp(cb) {
+        if (relayStarting) {
+            cb(false);
+            return;
+        }
+        relayRequest('GET', '/ping', null, function (err, data) { cb(!err && !!data && !!data.ok); });
     }
 
     function stopRelaySession() {
@@ -4145,6 +4356,8 @@
             handleAboutKey(event);
         } else if (currentView === 'update') {
             handleUpdateKey(event);
+        } else if (currentView === 'log') {
+            handleLogKey(event);
         } else if (currentView === 'cameras') {
             handleCameraKey(event);
         } else {
@@ -4197,6 +4410,7 @@
     });
     el.about.addEventListener('click', leaveSubScreen);
     el.update.addEventListener('click', leaveSubScreen);
+    el.log.addEventListener('click', leaveSubScreen);
     el.overlay.addEventListener('click', toggleOverlay);
     el.video.addEventListener('click', toggleOverlay);
 
@@ -4213,9 +4427,16 @@
 
     // Free the decoder (and the camera's viewer slot) when the app goes to the
     // background; reconnect when it comes back.
-    window.addEventListener('pagehide', function () { setLiveGuard(false); saveSeen(); });
+    window.addEventListener('pagehide', function () { setLiveGuard(false); saveSeen(); markCleanExit(true); });
+
+    // An uncaught error is worth a line in the log.
+    window.addEventListener('error', function (event) {
+        logEvent('ERROR ' + (event && event.message ? event.message : 'unknown') + (event && event.lineno ? ' (line ' + event.lineno + ')' : ''));
+    });
 
     document.addEventListener('visibilitychange', function () {
+        markCleanExit(document.hidden);   // in the background is not a crash; back in front, the app runs again
+        logEvent(document.hidden ? 'app hidden' : 'app visible');
         if (currentView === 'cameras') {
             if (document.hidden) {
                 stopLiveTiles();
@@ -4238,6 +4459,7 @@
 
     // ------------------------------------------------------------------ boot
 
+    startLog();
     registerTvKeys();
     checkLiveGuard();
     initVault(function () {
