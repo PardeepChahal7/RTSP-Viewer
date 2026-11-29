@@ -153,6 +153,7 @@ body.avplay, body.avplay #view-player { background: transparent; }
 /* Plain flexbox: 2016 TVs (Chromium 47) have no CSS grid and no flex gap. Tile sizes come from layoutTiles(). */
 .cam-grid { display: flex; flex-wrap: wrap; align-content: flex-start; }
 .tile {
+    position: relative;
     display: flex;
     flex-direction: column;
     border: 4px solid transparent;
@@ -307,3 +308,138 @@ body.avplay, body.avplay #view-player { background: transparent; }
 .about-tips li::before { content: "\2022"; margin-right: 12px; color: #58a6ff; }
 .about-credits li { margin: 6px 0; font-size: 25px; line-height: 1.35; color: #c9d1d9; }
 .about-credits b { color: #e6edf3; }
+
+/* ---------- Focus grow: the highlighted tile's frame and text enlarge (Settings > Focus grow) ---------- */
+/* The picture is never scaled (a TV can freeze a video that is resized or transformed): only the frame
+   around the tile grows, by 3% (1.5% on each side), and its text is drawn 6% larger. The tall views (2, 4, 8) grow
+   by a fixed 5px top and bottom, so the frame never reaches the logo or the key hints. */
+.cam-grid.grow .tile.focused { border-color: transparent; z-index: 3; }
+.cam-grid.grow .tile.focused::after {
+    content: "";
+    position: absolute;
+    top: -1.5%; right: -1.5%; bottom: -1.5%; left: -1.5%;
+    z-index: -1;                       /* behind the picture and the text, above the tile's own background */
+    border: 4px solid #58a6ff;
+    border-radius: 18px;
+    background: #1f2937;
+}
+.cam-grid.grow.v2 .tile.focused::after, .cam-grid.grow.v4 .tile.focused::after, .cam-grid.grow.v8 .tile.focused::after { top: -5px; bottom: -5px; }
+.cam-grid.grow .tile.focused .tile-info { width: 94.3%; transform: scale(1.06); transform-origin: left top; }
+
+/* ---------- Stream badge on a live tile, and the online / offline line ---------- */
+.stream-badge {
+    position: absolute;
+    top: 8px; left: 8px;
+    padding: 2px 10px;
+    border-radius: 8px;
+    background: rgba(13, 17, 23, 0.82);
+    border: 1px solid #30363d;
+    color: #e6edf3;
+    font-size: 20px;
+    z-index: 3;
+    white-space: nowrap;
+}
+.v8 .stream-badge { font-size: 16px; top: 6px; left: 6px; }
+.v16 .stream-badge { font-size: 13px; top: 4px; left: 4px; padding: 1px 6px; }
+.tile-live.off { color: #f85149; }
+.stream-badge.stale { opacity: 0.65; }   /* last known stream of a tile that is not live right now */
+
+/* ---------- Settings overlay, slides in from the right ---------- */
+.settings {
+    position: absolute;
+    top: 0; right: 0; bottom: 0; left: 0;
+    z-index: 30;
+    background: rgba(0, 0, 0, 0.55);
+}
+.settings-panel {
+    position: absolute;
+    top: 0; right: 0; bottom: 0;
+    width: 680px;
+    padding: 40px 36px 24px 36px;
+    background: #161b22;
+    border-left: 2px solid #30363d;
+    transform: translateX(100%);
+    transition: transform 0.22s ease-out;
+    display: flex;
+    flex-direction: column;
+}
+.settings.open .settings-panel { transform: translateX(0); }
+.settings-title { font-size: 48px; font-weight: 700; margin-bottom: 24px; }
+.set-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 24px;
+    margin-bottom: 8px;
+    border: 3px solid transparent;
+    border-radius: 12px;
+    background: #21262d;
+    font-size: 30px;
+}
+.set-item.focused { border-color: #58a6ff; background: #1f2937; }
+.set-value { color: #fff; max-width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.set-item.action .set-value::after { content: "\25B6"; color: #58a6ff; }
+.set-item.select .set-value { padding-right: 26px; position: relative; }
+.set-item.select .set-value::after {      /* the dropdown arrow */
+    content: "";
+    position: absolute; right: 2px; top: 50%;
+    margin-top: -3px;
+    border: 8px solid transparent; border-top: 10px solid #58a6ff; border-bottom: 0;
+}
+.set-item.select.open { background: #1f2937; border-color: #30363d; }
+#settings-items { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.set-gap { flex: 1; min-height: 14px; }       /* pushes Check for updates and About to the bottom */
+
+/* ---- on / off switch: green with a tick and the knob on the right, or grey with a cross and the knob on the left ---- */
+.sw { position: relative; flex: none; width: 96px; height: 46px; border-radius: 23px; transition: background 0.15s; }
+.sw.on { background: linear-gradient(#22dd94, #0cc27a); box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.1); }
+.sw.off { background: #3b3b4d; box-shadow: inset 0 0 0 2px #2b2b38; }
+.sw .knob { position: absolute; top: 4px; width: 38px; height: 38px; border-radius: 19px; background: #e6e8ec; transition: left 0.15s; }
+.sw.on .knob { left: 54px; }
+.sw.off .knob { left: 4px; }
+.sw-icon { position: absolute; top: 0; width: 0; height: 0; }
+.sw.on .sw-icon { left: 28px; }
+.sw.off .sw-icon { left: 70px; }
+.sw.on .sw-icon::before {              /* the tick */
+    content: "";
+    position: absolute; left: -5px; top: 10px;
+    width: 9px; height: 18px;
+    border-right: 5px solid #fff; border-bottom: 5px solid #fff;
+    transform: rotate(45deg);
+}
+.sw.off .sw-icon::before, .sw.off .sw-icon::after {   /* the cross */
+    content: "";
+    position: absolute; left: -2px; top: 10px;
+    width: 5px; height: 26px; margin-left: -1px;
+    background: #2a2a36; border-radius: 2px;
+}
+.sw.off .sw-icon::before { transform: rotate(45deg); }
+.sw.off .sw-icon::after { transform: rotate(-45deg); }
+
+/* ---- the dropdown list under "Open camera on launch" ---- */
+.set-menu { margin: -2px 0 10px 0; padding: 6px; background: #161b22; border: 2px solid #30363d; border-radius: 12px; }
+.set-option { padding: 8px 18px; margin: 3px 0; border: 3px solid transparent; border-radius: 10px; background: #21262d; font-size: 28px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.set-option.chosen { color: #3fb950; }
+.set-option.chosen::before { content: "\2713  "; }
+.set-option.focused { border-color: #58a6ff; background: #1f2937; }
+.set-more { padding: 4px 18px 2px 18px; color: #8b949e; font-size: 20px; text-align: right; }
+.settings-keys { margin-top: auto; padding-top: 12px; color: #8b949e; font-size: 20px; }
+
+/* ---------- Test connection: highlighted field, plain-language error ---------- */
+.row.bad, .row.bad.focused { border-color: #f85149; }
+.row-error { width: 100%; padding: 8px 0 0 0; color: #ff7b72; font-size: 22px; }
+#setup-message.ok { color: #3fb950; }
+#setup-message.info { color: #8b949e; }
+
+/* ---------- Check for updates ---------- */
+#view-update { padding: 40px 120px 16px 120px; display: flex; flex-direction: column; }
+.update-card { flex: 1; }
+#view-update h1 { font-size: 56px; font-weight: 700; }
+.update-text { margin: 4px 0 20px 0; font-size: 28px; line-height: 1.35; color: #c9d1d9; max-width: 1400px; }
+.update-qrs { display: flex; justify-content: flex-start; }
+.update-qrs .qr-card { width: 520px; margin-right: 80px; }
+.qr-card .about-qr { width: 320px; height: 320px; margin-bottom: 14px; }
+.qr-card .about-qr img { width: 288px; height: 288px; }
+.qr-name { font-size: 30px; font-weight: 600; }
+.qr-card .about-url { margin-top: 4px; font-size: 24px; }
+.qr-note { margin-top: 4px; font-size: 24px; color: #8b949e; }
