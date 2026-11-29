@@ -22,7 +22,7 @@
             <div id="cam-edit" class="tool">Manage cameras: off</div>
             <div id="cam-live" class="tool">Live view: off</div>
             <div id="cam-view" class="tool">View: 4</div>
-            <div id="cam-about" class="tool">About</div>
+            <div id="cam-settings" class="tool">Settings</div>
         </div>
     </header>
 
@@ -36,9 +36,18 @@
         </div>
     </div>
 
+    <!-- Settings: slides in from the right over the camera screen -->
+    <div id="settings" class="settings hidden">
+        <div class="settings-panel">
+            <div class="settings-title">Settings</div>
+            <div id="settings-items"></div>
+            <div class="settings-keys">▲▼ move &nbsp; ◀▶ change &nbsp; OK select &nbsp; RETURN close</div>
+        </div>
+    </div>
+
     <footer>
         <span id="cam-message"></span>
-        <span class="keys">▲▼◀▶ move &nbsp; OK watch &nbsp; hold OK options &nbsp; CH▲▼ page &nbsp; Green add &nbsp; Yellow edit &nbsp; Blue about &nbsp; RETURN exit</span>
+        <span class="keys">▲▼◀▶ move &nbsp; OK watch &nbsp; hold OK options &nbsp; CH▲▼ page &nbsp; Green add &nbsp; Red settings &nbsp; Blue about &nbsp; RETURN exit</span>
     </footer>
 </section>
 
@@ -49,7 +58,7 @@
             <img class="about-icon" src="icon.png" alt="">
             <div>
                 <h1>RTSP Viewer</h1>
-                <div id="about-version" class="about-version">Version 1.0.0</div>
+                <div id="about-version" class="about-version">Version 1.1.0</div>
                 <div class="about-tag">Watch your RTSP cameras on your Samsung TV.</div>
             </div>
         </div>
@@ -64,9 +73,9 @@
                 <h2>Good to know</h2>
                 <ul class="about-tips">
                     <li>Hold OK on a camera to edit, move or remove it.</li>
-                    <li>The Blue key opens this page.</li>
+                    <li>The Red key opens Settings; the Blue key opens this page.</li>
                     <li id="about-storage"></li>
-                    <li>Everything stays on your network: nothing is sent to the internet.</li>
+                    <li>Everything stays on your network. The only internet request is Check for updates, and only when you choose it.</li>
                 </ul>
             </div>
             <div class="about-qr"><img src="qr-repo.png" alt="QR code for the project page"></div>
@@ -85,6 +94,38 @@
     </footer>
 </section>
 
+<!-- ============ Check for updates ============ -->
+<section id="view-update" class="view hidden">
+    <div class="update-card">
+        <div class="about-head">
+            <img class="about-icon" src="icon.png" alt="">
+            <div>
+                <h1 id="update-title">Check for updates</h1>
+                <div id="update-sub" class="about-version"></div>
+            </div>
+        </div>
+        <p id="update-text" class="update-text"></p>
+        <div id="update-qrs" class="update-qrs hidden">
+            <div id="qr-release" class="qr-card">
+                <div class="about-qr"><img src="qr-release.png" alt="QR code for the GitHub release"></div>
+                <div class="qr-name">GitHub release</div>
+                <div class="about-url">github.com/PardeepChahal7/RTSP-Viewer/releases/latest</div>
+                <div class="qr-note">The package file for the newest version.</div>
+            </div>
+            <div id="qr-install" class="qr-card">
+                <div class="about-qr"><img src="qr-install.png" alt="QR code for the Apps2Samsung install page"></div>
+                <div class="qr-name">Apps2Samsung install</div>
+                <div class="about-url">apps2samsung.com/install/?app=RTSP%20Viewer</div>
+                <div class="qr-note">Installs the app on your TV.</div>
+            </div>
+        </div>
+    </div>
+    <footer>
+        <span></span>
+        <span id="update-keys" class="keys">RETURN back</span>
+    </footer>
+</section>
+
 <!-- ============ Add / edit camera ============ -->
 <section id="view-setup" class="view hidden">
     <header>
@@ -93,9 +134,15 @@
     </header>
 
     <div id="form" class="form">
+        <div class="row focusable" data-field="kind" data-type="toggle" data-options="camera,nvr" data-new-only="1">
+            <label>Add</label>
+            <div class="value" id="f-kind"></div>
+            <div class="row-hint">An NVR is entered once: enter its address and how many channels it has, and one camera is created for each channel (1 to the channel count).</div>
+        </div>
         <div class="row focusable" data-field="name" data-type="text">
             <label>Name</label>
             <input id="f-name" type="text" placeholder="Front door" autocomplete="off" spellcheck="false">
+            <div class="row-hint">For an NVR this is the start of every channel's name: Garage 1, Garage 2 and so on.</div>
         </div>
         <div class="row focusable" data-field="host" data-type="text">
             <label>Camera / NVR IP address</label>
@@ -121,7 +168,12 @@
             <div class="value" id="f-stream"></div>
             <div class="row-hint">Sub = low bandwidth, works everywhere. Main = full quality; over HTTP-FLV it must be H.264, over RTSP H.265 is fine too.</div>
         </div>
-        <div class="row focusable" data-field="channel" data-type="stepper" data-min="0" data-max="63">
+        <div class="row focusable" data-field="nvrCount" data-type="stepper" data-min="1" data-max="63" data-kind="nvr">
+            <label>Channels on the NVR</label>
+            <div class="value" id="f-nvrCount"></div>
+            <div class="row-hint">Creates the cameras for channels 1 to this number. Remove the ones you do not use afterwards.</div>
+        </div>
+        <div class="row focusable" data-field="channel" data-type="stepper" data-min="0" data-max="63" data-kind="camera">
             <label>Channel</label>
             <div class="value" id="f-channel"></div>
             <div class="row-hint">0 for a standalone camera. On an NVR, the channel number of the camera.</div>
@@ -153,11 +205,8 @@
             <div class="value" id="f-rtspPlayer"></div>
             <div class="row-hint">Automatic uses the browser player (lowest delay) and switches to the TV player when the browser cannot decode the stream. The TV player runs a few seconds behind live.</div>
         </div>
-        <div class="row focusable" data-field="autoconnect" data-type="toggle" data-options="off,on">
-            <label>Connect automatically on launch</label>
-            <div class="value" id="f-autoconnect"></div>
-        </div>
 
+        <div class="row button focusable" data-action="test">Test connection</div>
         <div class="row button focusable primary" data-action="start">Save and watch</div>
         <div class="row button focusable" data-action="save">Save</div>
         <div class="row button focusable danger" data-action="delete" data-existing="1">Delete camera</div>

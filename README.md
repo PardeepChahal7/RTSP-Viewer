@@ -4,19 +4,34 @@
 
 Watch your RTSP cameras (Eufy and others) and NVR channels on a Samsung TV.
 
+**Available on Apps2Samsung at https://apps2samsung.com/install/?app=RTSP%20Viewer**
+
 - **Many cameras.** Save as many as you like and edit them at any time.
 - **NVR-style main screen.** Choose **View: 2 / 4 / 8 / 16** to fit that many
   cameras on the screen, with pages when you have more.
+- **Settings.** The **Settings** button (or the Red key) slides a panel in from
+  the right: Focus grow, Online status, Stream badge, Check for updates and About.
+  Manage cameras, Live view and View stay on the main screen.
+- **Add an NVR once.** Enter its address and channel count, and channels 1 to N
+  are created for you.
+- **Test connection** before you save, with plain-language errors that
+  highlight the field to fix (wrong password, wrong path, unreachable).
+- **Tile extras.** The highlighted tile grows slightly, a live tile shows a
+  stream badge such as *1080p H.264*, and a camera that did not answer shows
+  *Offline since 14:32*.
+- **Check for updates.** Asks GitHub for the newest release; if there is one,
+  QR codes for the GitHub release and the Apps2Samsung install page appear.
 - **Full screen.** Open any camera with OK and flip through them with CH ▲ / ▼.
 - **Two ways in.** RTSP through a small relay service on the TV (H.264 and
   H.265), the default, or plain HTTP-FLV straight from the camera.
-- **Options on every camera.** Hold OK on a tile to edit, move or remove it.
+- **Options on every camera.** Hold OK on a tile to edit, duplicate, move or remove it.
 - **About screen.** Version, project page with a QR code, credits and a few
-  tips; open it with the **About** button or the Blue key.
+  tips; open it from Settings or with the Blue key.
 - **Encrypted logins.** Camera user names and passwords are encrypted before
   they are stored on the TV (see [Where your logins are kept](#where-your-logins-are-kept)).
-- **Private.** Nothing leaves your network: no cloud account, no app server.
-  The TV talks straight to the camera.
+- **Private.** No cloud account, no app server: the TV talks straight to the
+  camera. The only internet request is **Check for updates**, and only when you
+  choose it.
 - **Optional live tiles.** Live video inside the tiles, off by default because
   many TVs can decode only one or two videos at once.
 
@@ -29,7 +44,7 @@ see [Credits and thanks](#credits-and-thanks).
 
 ## Screenshots
 
-The camera screen has four sizes (**View: 2 / 4 / 8 / 16**); the tiles always
+The camera screen has four sizes (**Screen view: 2 / 4 / 8 / 16**); the tiles always
 fill the whole screen, and more cameras than fit go onto further pages.
 
 <table>
@@ -40,6 +55,23 @@ fill the whole screen, and more cameras than fit go onto further pages.
   <tr>
     <td><img src="docs/screenshots/view-8.png" alt="View 8: eight cameras" width="400"><br><sub><b>View: 8</b></sub></td>
     <td><img src="docs/screenshots/view-16.png" alt="View 16: sixteen cameras" width="400"><br><sub><b>View: 16</b></sub></td>
+  </tr>
+</table>
+
+**Settings** slides in from the right, and **Check for updates** shows QR codes
+when a newer release exists:
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/settings.png" alt="The Settings panel" width="400"><br><sub><b>Settings</b></sub></td>
+    <td><img src="docs/screenshots/settings-dropdown.png" alt="The Open camera on launch dropdown" width="400"><br><sub><b>Open camera on launch</b></sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/update-available.png" alt="Update available with two QR codes" width="400"><br><sub><b>Check for updates</b></sub></td>
+    <td><img src="docs/screenshots/add-nvr.png" alt="Adding an NVR with a channel count" width="400"><br><sub><b>Add an NVR once</b></sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/test-connection.png" alt="Test connection marking the password field" width="400"><br><sub><b>Test connection</b></sub></td>
   </tr>
 </table>
 
@@ -135,8 +167,6 @@ Build the packages with `bash build.sh` (see below).
    packages in releases are unsigned, which no TV accepts as-is.
 3. Launch **RTSP Viewer** from the TV's Apps list.
 
-[Also available on Apps2Samsung](https://apps2samsung.com/install/?app=RTSP%20Viewer)
-
 Building and installing by hand with Tizen Studio is covered below.
 
 ## Camera settings
@@ -189,7 +219,9 @@ one, it switches to **focus**, remembers that, and from then on the one live
 tile follows the highlighted camera; the others show their name and
 "Highlight to see live". Every camera still opens full screen. If the app ever
 closes while live tiles are running, the next launch starts with Live view off
-and says so; choose Live view to turn it back on. A running tile shows "● live 1920x1080 · 12 s" under it. A tile that
+and says so; choose Live view to turn it back on. A running tile shows "● Online · 1920x1080 · 12 s" under it, and a badge
+(for example *1080p H.264*) in its corner; the badge describes the stream the tile
+plays (the Sub stream, or a custom RTSP path as is). A tile that
 cannot go live says why ("wrong login", "unreachable", "H.265 not supported
 here", "TV would not start playback", "no picture (state 0, 0x0, paused)" with
 what the TV's video element reported, ...). H.265 cameras
@@ -201,17 +233,21 @@ Camera screen:
 | Key | What it does |
 | --- | --- |
 | **▲ ▼ ◀ ▶** | Move between tiles; ▲ from the top row reaches the toolbar |
-| **OK** | On a tile: watch it. On **+ Add camera**: add one. On **Manage cameras**: switch manage mode (OK on a tile then opens its options). On **Live view**: cycle off / 2 / 4 / focus. On **View**: cycle 2 / 4 / 8 / 16 |
-| **Hold OK** (on a tile) | Options for that camera: **Edit camera**, **Move camera**, **Remove camera** |
+| **OK** | On a tile: watch it. On **+ Add camera**: add one. On **Manage cameras**: switch manage mode (OK on a tile then opens its options). On **Live view**: cycle off / 2 / 4 / focus. On **View**: cycle 2 / 4 / 8 / 16. On **Settings**: open the Settings panel |
+| **Hold OK** (on a tile) | Options for that camera: **Edit camera**, **Duplicate camera**, **Move camera**, **Remove camera** |
 | **CH ▲ / ▼** | Previous / next page of cameras |
 | **Green** | Add a camera (colour keys: press the remote's colour/123 button) |
 | **Yellow** | Edit the highlighted camera straight away |
-| **Blue** | The About screen (also the **About** button in the toolbar) |
+| **Red** | Settings |
+| **Blue** | The About screen (also in Settings) |
 | **Back** | Exit the app |
 
 The options of a camera:
 
 - **Edit camera** opens the add / edit screen.
+- **Duplicate camera** adds a copy right after it, with the same address, login
+  and settings (it does not connect on launch). Change its channel or address
+  afterwards with Edit camera.
 - **Move camera** picks the camera up: the arrow keys move it through the list
   (it follows onto other pages), **OK** puts it down, **Back** puts it back
   where it was.
@@ -221,13 +257,51 @@ Holding OK needs the TV to report when a key is released. If yours does not,
 OK simply watches the camera; use **Manage cameras** (OK on a tile then opens
 the options) or the **Yellow** key instead.
 
-Add / edit camera screen:
+Settings panel (▲ ▼ move, OK or ◀ ▶ flip a switch, Back or Red close). The on / off items are switches: green with a tick when on, grey with a cross when off. Check for updates and About are at the bottom:
+
+| Item | What it does |
+| --- | --- |
+| **Focus grow** | on / off: the highlighted tile's frame grows by 3% and its text is drawn 6% larger. The picture itself is never scaled, because a TV can freeze a video that is resized |
+| **Online status** | on / off: *Online* under a tile whose camera answered, and *Offline since 14:32* under one that did not. This works for **every** tile, not only the live one (see *Status for every tile* below). The time is when the camera was last seen online; a camera never seen online shows the time of its first failed check. A TV that cannot decode a stream is not shown as offline |
+| **Stream badge** | on / off: size and codec (for example *1080p H.264*) on every tile. A tile that is not live shows the last one found, dimmed |
+| **Open camera on launch** | A dropdown: OK opens the list (Off, then each camera by name), ▲ ▼ choose, OK picks, Back closes just the list. Off is the default. The chosen camera opens at once when the app starts, and Back shows the camera screen. A camera that was set to connect on launch in 1.0.0 is carried over |
+| **Check for updates** | Asks GitHub (`releases/latest`) for the newest version. Newer: QR codes for the GitHub release and for the Apps2Samsung install page. Otherwise: "You are up to date" |
+| **About** | Version, project page, credits |
+
+**Status for every tile.** The TV decodes one video at a time, but asking a
+camera "are you there, and what do you stream?" needs no decoder. While the
+camera screen is open, every camera that is not live is checked once a minute,
+one at a time:
+
+- **RTSP cameras:** the relay sends a DESCRIBE request and nothing else (no
+  SETUP, no PLAY), so the camera sees no viewer. Codec and size come from the
+  stream description. Only a failed connection counts as offline: a camera that
+  answers with an error (wrong login, wrong path) is there.
+- **HTTP-FLV cameras:** the app reads the first bytes of the stream, then hangs
+  up. Size and codec come from the stream's own header.
+- A camera that is live on a tile is not checked, and the badge describes the
+  stream the tile plays (the Sub stream, or your custom RTSP path).
+- If a camera does not report its size in its description, the badge shows the
+  codec only.
+- Switching **Online status** and **Stream badge** both off stops the checks.
+  Checking battery-powered cameras every minute may wake them more often than
+  you like; switch both off if that matters.
+- RTSP checks need the relay (the full package). With an older relay still
+  running, restart the app once so it is replaced.
+
+Add / edit camera screen. Choose **Add: NVR** to enter an NVR once: its address,
+login and **Channels on the NVR**; saving creates one camera per channel (named
+*Name 1*, *Name 2*, ...; remove the ones you do not use). **Test connection**
+tries the camera with what is on the form before anything is saved and marks
+the field to fix: wrong login (401) marks user name and password, an unknown
+path or channel (404) marks the path or channel, no answer marks the address and
+port.
 
 | Key | What it does |
 | --- | --- |
 | **▲ / ▼** | Move between fields |
 | **◀ / ▶** | Change a choice (connection, stream, channel, audio, player). On the password row: show or hide the password |
-| **OK** | On a text field: open the on-screen keyboard. On a choice: next option. On **Save and watch** / **Save**: store the camera. On **Delete camera**: press twice to confirm |
+| **OK** | On a text field: open the on-screen keyboard. On a choice: next option. On **Test connection**: try the camera (Back cancels the test). On **Save and watch** / **Save**: store the camera. On **Delete camera**: press twice to confirm |
 | **Back** | Back to the camera screen without saving |
 
 While watching:
@@ -241,7 +315,7 @@ While watching:
 
 Cameras are remembered on the TV. To watch several
 channels of one NVR, add the NVR once per channel with a different **Channel**
-number and name. Turn on **Connect automatically on launch** for a camera to
+number and name. Choose a camera under **Settings > Open camera on launch** to
 open it straight away when the app starts (Back then shows the camera screen).
 
 If the stream drops, the app reconnects on its own with increasing delays. Press
@@ -307,11 +381,11 @@ Both packages come from one source tree: the legacy one is the same app with
 the block between the `rtsp-mode` markers in `config.xml` removed and
 `required_version` set back to 2.4.
 
-### Icon, QR code and screenshots
+### Icon, QR codes and screenshots
 
 `tools/make_icon.py` draws `icon.png` and `tools/make_qr.py` draws
-`qr-repo.png` (the code on the About screen); both need Python 3 with Pillow,
-the QR one also reportlab. Change `URL` in `make_qr.py` and run it again if the
+`qr-repo.png`, `qr-release.png` and `qr-install.png` (the codes on the About and update screens); both need Python 3 with Pillow,
+the QR one also reportlab. Change the URLs in `make_qr.py` and run it again if the
 project page ever moves.
 
 `tools/make_screenshots.py` retakes everything in `docs/screenshots/` from the

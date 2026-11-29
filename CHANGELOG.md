@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.1.0
+
+- **Settings** button (and Red key): a panel that slides in from the right with
+  on / off switches (Focus grow, Online status, Stream badge), an Open camera on
+  launch dropdown, and Check for updates and About at the bottom. Manage
+  cameras, Live view and View stay on the main toolbar, as in 1.0.0; About moved
+  from the toolbar into Settings.
+- **Add an NVR once**: address, login and channel count create channels 1 to N.
+- **Open camera on launch** moved from each camera's add / edit screen into Settings: off, or one camera chosen by name. A 1.0.0 camera that connected on launch is carried over.
+- **Test connection** on the add / edit screen, for RTSP and HTTP-FLV, with
+  plain-language errors that highlight the field to fix.
+- **Focus grow**: the highlighted tile's frame grows by 3% and its text by 6% (on by default). The picture is never scaled.
+- **Duplicate camera** in the hold-OK menu.
+- **Online status**: *Online*, or *Offline since 14:32*, on every tile.
+- **Stream badge** on every tile (for example *1080p H.264*).
+- **Status for every tile**: cameras that are not live are checked once a minute
+  while the camera screen is open: a DESCRIBE through the relay for RTSP cameras,
+  the first bytes of the stream for HTTP-FLV cameras. No decoder is used, so it
+  works in focus mode and over the live limit. The relay is now 1.3.0 (new
+  `/probe` endpoint).
+- **Check for updates**: asks GitHub for the newest release; when there is one,
+  shows QR codes for the GitHub release and the Apps2Samsung install page.
+- README links to the Apps2Samsung install page.
+
 ## 1.0.0
 
 First release of RTSP Viewer by Pardeep

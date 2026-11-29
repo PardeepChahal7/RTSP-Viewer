@@ -30,7 +30,7 @@ case "${1:-}" in
     *)           echo "usage: $0 [--sign | --install <tv-ip>]"; exit 1 ;;
 esac
 
-FILES=(config.xml index.html icon.png qr-repo.png css js)
+FILES=(config.xml index.html icon.png qr-repo.png qr-release.png qr-install.png css js)
 
 rm -rf "$OUT"
 mkdir -p "$OUT/full" "$OUT/legacy"
