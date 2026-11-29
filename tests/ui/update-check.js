@@ -12,7 +12,7 @@ global.__ctx = { XMLHttpRequest: FakeXHR };
 const t = require('./harness.js').run({});
 const { key, byId } = t;
 const shown = id => !byId(id).classList.contains('hidden');
-const check = async () => { key(K.RED); key(K.D); key(K.D); key(K.D); key(K.D); assert(byId('set-update').classList.contains('focused')); key(K.OK); await sleep(40); };
+const check = async () => { key(K.RED); key(K.D); key(K.D); key(K.D); key(K.D); key(K.D); assert(byId('set-update').classList.contains('focused')); key(K.OK); await sleep(40); };
 
 (async () => {
   await check();

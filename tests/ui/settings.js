@@ -12,7 +12,7 @@ assert(!shown('settings'));
 assert.strictEqual(byId('cam-add').textContent, '+ Add camera');
 key(K.U); for (let i = 0; i < 4; i++) key(K.R); assert(byId('cam-settings').classList.contains('focused')); key(K.OK);
 assert(shown('settings') && byId('settings').classList.contains('open'));
-assert.deepStrictEqual(items(), ['grow', 'online', 'badge', 'launch', 'update', 'about']);
+assert.deepStrictEqual(items(), ['grow', 'online', 'badge', 'launch', 'diag', 'update', 'about']);
 assert.deepStrictEqual(['grow', 'online', 'badge'].map(t.setting), ['on', 'on', 'on']);
 // Manage cameras, Live view and View stay on the main screen
 assert.deepStrictEqual(['cam-edit', 'cam-live', 'cam-view'].map(id => byId(id).textContent), ['Manage cameras: off', 'Live view: off', 'View: 4']);

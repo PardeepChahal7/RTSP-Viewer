@@ -104,6 +104,8 @@ function fakeIndexedDB() {
 }
 if (global.__crypto) { ctx.crypto = require('crypto').webcrypto; ctx.indexedDB = fakeIndexedDB(); }
 if (global.__mpegts) ctx.mpegts = global.__mpegts;
+ctx.RTSP_LIVE_RETRIES = 0;        // the tests expect a failed tile to stay failed; live-retry.js turns retries on
+ctx.RTSP_PROBE_FIRST_MS = 1500;   // and the first status check does not wait the 8 s a TV gets
 Object.assign(ctx, global.__ctx || {});
 vm.createContext(ctx);
 function run(preset) {
