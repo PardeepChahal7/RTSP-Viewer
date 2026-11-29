@@ -565,3 +565,15 @@ test('relay /probe: nothing listening means offline', async () => {
         assert.strictEqual(r.json.code, 'unreachable');
     } finally { relayServer.close(); }
 });
+
+test('relay /probe: a camera that connects but is slow to answer is online, not offline', async () => {
+    const silent = net.createServer((socket) => { socket.on('error', () => {}); });   // accepts the connection, never replies
+    await new Promise((resolve) => silent.listen(0, '127.0.0.1', resolve));
+    const relayServer = http.createServer(relay.handle);
+    await new Promise((resolve) => relayServer.listen(0, '127.0.0.1', resolve));
+    try {
+        const r = await probeVia('http://127.0.0.1:' + relayServer.address().port, { port: silent.address().port }, { timeoutMs: 800 });
+        assert.strictEqual(r.json.state, 'online');
+        assert.strictEqual(r.json.code, 'timeout');
+    } finally { relayServer.close(); silent.close(); }
+});
