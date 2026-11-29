@@ -417,7 +417,8 @@ body.avplay, body.avplay #view-player { background: transparent; }
 .sw.off .sw-icon::after { transform: rotate(-45deg); }
 
 /* ---- the dropdown list under "Open camera on launch" ---- */
-.set-menu { margin: -2px 0 10px 0; padding: 6px; background: #161b22; border: 2px solid #30363d; border-radius: 12px; }
+.set-slot { position: relative; z-index: 5; }
+.set-menu { position: absolute; top: 100%; left: 0; right: 0; margin-top: -4px; padding: 6px; background: #161b22; border: 2px solid #58a6ff; border-radius: 12px; box-shadow: 0 14px 28px rgba(0, 0, 0, 0.6); }
 .set-option { padding: 8px 18px; margin: 3px 0; border: 3px solid transparent; border-radius: 10px; background: #21262d; font-size: 28px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .set-option.chosen { color: #3fb950; }
 .set-option.chosen::before { content: "\2713  "; }
@@ -443,3 +444,9 @@ body.avplay, body.avplay #view-player { background: transparent; }
 .qr-name { font-size: 30px; font-weight: 600; }
 .qr-card .about-url { margin-top: 4px; font-size: 24px; }
 .qr-note { margin-top: 4px; font-size: 24px; color: #8b949e; }
+
+/* ---------- Diagnostics ---------- */
+#view-log { padding: 40px 80px 16px 80px; display: flex; flex-direction: column; }
+.log-card { flex: 1; overflow: hidden; }
+#view-log h1 { font-size: 48px; font-weight: 700; }
+.log-text { margin: 12px 0 0 0; font-family: monospace; font-size: 20px; line-height: 25px; white-space: pre-wrap; color: #c9d1d9; }
