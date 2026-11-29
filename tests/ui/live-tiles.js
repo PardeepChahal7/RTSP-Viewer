@@ -9,7 +9,7 @@ function FakeXHR() { const x = this; x.headers = {};
   x.send = (b) => { const body = b ? JSON.parse(b) : null; calls.push({ m: x.m, u: x.u.replace('http://127.0.0.1:8139', ''), body });
     setTimeout(() => { x.readyState = 4; x.status = 200; const p = x.u.replace('http://127.0.0.1:8139', '');
       let out = { ok: true };
-      if (p === '/ping') out = { ok: true, version: '1.2.0', multi: true };
+      if (p === '/ping') out = { ok: true, version: '1.3.0', multi: true };
       else if (p === '/start') out = relayVersionOld ? { ok: true, id: 'x', url: 'rtsp://cam' } : { ok: true, id: 'x', slot: body.slot, url: 'rtsp://cam' };
       else if (p.indexOf('/status') === 0) out = { ok: true, state: 'playing', video: { codec: 'H264' } };
       x.responseText = JSON.stringify(out); x.onreadystatechange(); }, 5); };
@@ -48,7 +48,10 @@ const starts = () => calls.filter(c => c.m === 'POST' && c.u === '/start');
   assert.deepStrictEqual([s.slot, s.host, s.port, s.path, s.stream, s.audio], ['t1', '10.0.0.2', 554, '/live0', 'sub', false]);
   assert(tiles()[0].classList.contains('has-thumb') && tiles()[1].classList.contains('has-thumb'), 'both tiles show video');
   assert.strictEqual(note(0), '');
-  assert.strictEqual(tiles()[0].liveLine.textContent, '● live 1920x1080 · 3 s', 'status line under the tile');
+  assert.strictEqual(tiles()[0].liveLine.textContent, '● Online · 1920x1080 · 3 s', 'status line under the tile');
+  assert.strictEqual(tiles()[0].badge.textContent, '1080p', 'stream badge: height only, the FLV stream has told us no codec yet');
+  assert.strictEqual(tiles()[1].badge.textContent, '1080p H.264', 'stream badge on the relay tile: height and codec');
+  assert(!tiles()[0].badge.classList.contains('hidden'));
   console.log('1 two live tiles, flv direct + rtsp via relay slot, staggered ok');
 
   // open a camera full screen: tile streams close, relay told to stop tiles

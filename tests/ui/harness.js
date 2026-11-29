@@ -114,7 +114,8 @@ function run(preset) {
     key: kc => fire('keydown', kc),                          // a quick press: key down only
     keyDown: (kc, extra) => fire('keydown', kc, extra),      // pass { repeat: true } for the repeats of a held key
     keyUp: kc => fire('keyup', kc),
-    byId: id => doc.getElementById(id) };
+    byId: id => doc.getElementById(id),
+    setting: id => { const row = doc.getElementById('set-' + id); if (!row) return null; const sw = row.querySelector('.sw'); return sw ? (sw.classList.contains('on') ? 'on' : 'off') : row.querySelector('.set-value').textContent; } };
 }
 // With encryption available the app starts asynchronously: wait until it says it is ready.
 function boot(preset) {

@@ -30,16 +30,16 @@ const snapTag = i => { const e = tiles()[i].querySelector('.snap'); return e ? e
   key(K_R()); await sleep(2300);   // highlight B: the live tile moves
   assert(players[0].destroyed, 'A stream closed');
   assert(!tiles()[0].classList.contains('has-thumb') && /Highlight to see live/.test(note(0)), 'A goes back to its name card: ' + note(0));
-  assert.strictEqual(tiles()[0].liveLine.textContent, '');
+  assert.strictEqual(tiles()[0].liveLine.textContent, '● Online', 'a tile that was live a moment ago is still online');
   const b = players[players.length - 1];
   assert(!b.destroyed && b.cfg.url.indexOf('10.0.0.2') >= 0, 'B is now the live stream: ' + b.cfg.url);
-  assert(tiles()[1].classList.contains('has-thumb') && /● live/.test(tiles()[1].liveLine.textContent));
+  assert(tiles()[1].classList.contains('has-thumb') && /● Online/.test(tiles()[1].liveLine.textContent));
   console.log('2 live tile follows the highlight, old tile keeps its last picture ok');
 
   key(K_L()); await sleep(2300);
   assert(players[players.length - 1].cfg.url.indexOf('10.0.0.1') >= 0 && !players[players.length - 1].destroyed, 'A live again');
-  assert(/Highlight to see live/.test(note(1)) && tiles()[1].liveLine.textContent === '');
-  assert(/● live/.test(tiles()[0].liveLine.textContent), 'A shows live line again');
+  assert(/Highlight to see live/.test(note(1)) && tiles()[1].liveLine.textContent === '● Online');
+  assert(/● Online/.test(tiles()[0].liveLine.textContent), 'A shows live line again');
   console.log('3 moving back works ok');
 
   // fast cursor movement does not open a stream for every tile passed

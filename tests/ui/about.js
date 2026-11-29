@@ -8,17 +8,16 @@ const t = require('./harness.js').run({ 'rtsp-viewer-cameras': JSON.stringify({ 
 const shown = id => !t.byId(id).classList.contains('hidden');
 const REPO = 'https://github.com/PardeepChahal7/RTSP-Viewer';
 
-// 1. the main screen has the icon, and an About button at the end of the toolbar
+// 1. the main screen has the icon and a Settings button; About is inside Settings
 const icon = t.byId('view-cameras').querySelectorAll('.app-icon')[0];
 assert(icon && icon.attrs.src === 'icon.png', 'app icon on the main screen');
-assert.strictEqual(t.byId('cam-about').textContent, 'About');
-console.log('1 icon and About button ok');
+assert.strictEqual(t.byId('cam-settings').textContent, 'Settings');
+console.log('1 icon and Settings button ok');
 
-// 2. the toolbar reaches About with the arrow keys and OK opens it; RETURN comes back
-const tools = ['cam-add', 'cam-edit', 'cam-live', 'cam-view', 'cam-about'];
-for (let i = 0; i < 4 && !tools.some(id => t.byId(id).classList.contains('focused')); i++) t.key(K.U);
-for (let i = 0; i < 6; i++) t.key(K.R);
-assert(t.byId('cam-about').classList.contains('focused'), 'About is the last toolbar button');
+// 2. Settings reaches About (the last item) and OK opens it; RETURN comes back to Settings with About still highlighted
+t.key(403);
+t.key(K.U);                                  // up from the first item wraps to the last
+assert(t.byId('set-about').classList.contains('focused'), 'About is the last Settings item');
 t.key(K.OK);
 assert(shown('view-about') && !shown('view-cameras'));
 const text = t.byId('view-about').textContent;
@@ -27,7 +26,9 @@ assert(/Apps2Samsung\/ReolinkViewer/.test(text) && /mpegts\.js/.test(text) && /C
 assert(/MIT/.test(text));
 t.key(K.BACK);
 assert(shown('view-cameras') && !shown('view-about'));
-console.log('2 toolbar -> About -> back ok');
+assert(shown('settings') && t.byId('set-about').classList.contains('focused'), 'back in Settings, where we left');
+t.key(K.BACK); assert(!shown('settings'));
+console.log('2 Settings -> About -> back ok');
 
 // 3. the Blue key opens it from the main screen and closes it again
 t.key(K.BLUE); assert(shown('view-about')); t.key(K.BLUE); assert(shown('view-cameras'));
@@ -43,7 +44,10 @@ console.log('4 version', configVersion, 'matches config.xml ok');
 
 // 5. the repository, author and files the About screen needs are in place
 assert(/<author href="https:\/\/github\.com\/PardeepChahal7\/RTSP-Viewer">Pardeep<\/author>/.test(config), 'config.xml author');
-assert(fs.existsSync(path.join(root, 'qr-repo.png')) && fs.readFileSync(path.join(root, 'index.html'), 'utf8').indexOf('src="qr-repo.png"') >= 0, 'QR image');
+const page = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+for (const name of ['qr-repo.png', 'qr-release.png', 'qr-install.png']) assert(fs.existsSync(path.join(root, name)) && page.indexOf('src="' + name + '"') >= 0, 'QR image ' + name);
+assert(/FILES=\(.*qr-release\.png.*qr-install\.png/.test(fs.readFileSync(path.join(root, 'build.sh'), 'utf8')), 'the new QR images are packaged');
+assert(fs.existsSync(path.join(root, 'LICENSE')), 'LICENSE is missing from the repository root: copy it from the release zip');
 assert(/Copyright \(c\) 2026 Pardeep/.test(fs.readFileSync(path.join(root, 'LICENSE'), 'utf8')));
 assert(/PardeepChahal7\/RTSP-Viewer/.test(fs.readFileSync(path.join(root, 'README.md'), 'utf8')));
 console.log('5 author, repository and QR image in place ok');

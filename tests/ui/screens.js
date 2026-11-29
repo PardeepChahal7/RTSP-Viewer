@@ -98,12 +98,12 @@ function rest() {
 
   // 10. a camera set to connect on launch goes straight to its picture; Back lands on the camera list
   delete require.cache[require.resolve('./harness.js')];   // a fresh app needs a fresh harness
-  const auto = { id: 'a', name: 'Garden', host: '10.0.0.5', user: 'viewer', password: 'x', channel: 3, port: '80', scheme: 'http', mode: 'flv', stream: 'sub', audio: 'on', player: 'auto', rtspPort: '554', rtspPath: '', rtspPlayer: 'auto', autoconnect: 'on' };
-  const g = require('./harness.js').run({ 'rtsp-viewer-cameras': JSON.stringify({ version: 1, cameras: [auto] }) });
-  assert(!g.byId('view-player').classList.contains('hidden'), 'autoconnect goes to the player');
+  const auto = { id: 'a', name: 'Garden', host: '10.0.0.5', user: 'viewer', password: 'x', channel: 3, port: '80', scheme: 'http', mode: 'flv', stream: 'sub', audio: 'on', player: 'auto', rtspPort: '554', rtspPath: '', rtspPlayer: 'auto' };
+  const g = require('./harness.js').run({ 'rtsp-viewer-cameras': JSON.stringify({ version: 1, cameras: [auto] }), 'rtsp-viewer-launch-camera': 'a' });
+  assert(!g.byId('view-player').classList.contains('hidden'), 'the launch camera goes to the player');
   assert(/Garden/.test(g.byId('now-playing').textContent));
   g.key(K.BACK);
   assert(!g.byId('view-cameras').classList.contains('hidden'), 'RETURN lands on the list');
-  console.log('10 autoconnect ok');
+  console.log('10 open on launch ok');
   console.log('ALL OK'); process.exit(0);
 }

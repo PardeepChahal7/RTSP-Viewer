@@ -14,7 +14,7 @@ const alive = () => players.filter(p => !p.destroyed).map(p => p.cfg.url.match(/
   await sleep(2000);
   assert.strictEqual(players.length, 2, 'view 2 starts live video for the 2 tiles on the page only, not for all 4 allowed');
   const v = players[0].v;
-  assert.deepStrictEqual([v.style.left, v.style.top, v.style.width, v.style.height], ['0px', '136px', '903px', '508px'], JSON.stringify(v.style));
+  assert.deepStrictEqual([v.style.left, v.style.top, v.style.width, v.style.height], ['0px', '116px', '903px', '508px'], JSON.stringify(v.style));
   console.log('1 video box 903x508 centred in the 2-view tile ok');
   key(427); await sleep(2500);                // next page
   assert(players[0].destroyed && players[1].destroyed, 'page 1 streams closed');
