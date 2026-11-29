@@ -265,6 +265,7 @@ Settings panel (▲ ▼ move, OK or ◀ ▶ flip a switch, Back or Red close). T
 | **Online status** | on / off: *Online* under a tile whose camera answered, and *Offline since 14:32* under one that did not. This works for **every** tile, not only the live one (see *Status for every tile* below). The time is when the camera was last seen online; a camera never seen online shows the time of its first failed check. A TV that cannot decode a stream is not shown as offline |
 | **Stream badge** | on / off: size and codec (for example *1080p H.264*) on every tile. A tile that is not live shows the last one found, dimmed |
 | **Open camera on launch** | A dropdown: OK opens the list (Off, then each camera by name), ▲ ▼ choose, OK picks, Back closes just the list. Off is the default. The chosen camera opens at once when the app starts, and Back shows the camera screen. A camera that was set to connect on launch in 1.0.0 is carried over |
+| **Diagnostics** | What the app did this session, newest last: screens, settings, tile starts, retries and failures, status checks, relay start-up, and the JavaScript memory use where the TV reports it. If the previous session did not end on purpose (a crash), its last events are shown first. Photograph this screen when reporting a crash |
 | **Check for updates** | Asks GitHub (`releases/latest`) for the newest version. Newer: QR codes for the GitHub release and for the Apps2Samsung install page. Otherwise: "You are up to date" |
 | **About** | Version, project page, credits |
 
@@ -288,6 +289,12 @@ one at a time:
   you like; switch both off if that matters.
 - RTSP checks need the relay (the full package). With an older relay still
   running, restart the app once so it is replaced.
+
+**Start-up.** The relay service is launched once, however many parts of the app
+need it at the same moment, and the status checks never launch it and wait until
+the first live tile has settled. A live tile that fails early (the relay still
+starting, a stream that stalls) tries again by itself, twice, and the tile says
+*Connecting… (try 2)*.
 
 Add / edit camera screen. Choose **Add: NVR** to enter an NVR once: its address,
 login and **Channels on the NVR**; saving creates one camera per channel (named

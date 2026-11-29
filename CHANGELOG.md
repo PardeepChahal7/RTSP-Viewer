@@ -22,6 +22,13 @@
   `/probe` endpoint).
 - **Check for updates**: asks GitHub for the newest release; when there is one,
   shows QR codes for the GitHub release and the Apps2Samsung install page.
+- **Start-up fixes**: the relay is launched once (the first live tile and the
+  status check used to launch it at the same time, which could drop the first
+  tile); status checks wait until a tile has finished connecting and never start
+  the relay; a tile that fails early tries again by itself.
+- **Diagnostics** in Settings: a log of the session, kept on the TV, with the
+  last events of a session that ended unexpectedly shown first.
+- Status checks: a camera that connects but is slow to describe itself is online.
 - README links to the Apps2Samsung install page.
 
 ## 1.0.0
