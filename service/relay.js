@@ -44,7 +44,7 @@ var net    = require('net');
 var crypto = require('crypto');
 var urlMod = require('url');
 
-var VERSION = '1.2.0';
+var VERSION = '1.3.0';
 var PORT        = 8139;
 var LISTEN_HOST = '127.0.0.1';
 
@@ -668,6 +668,8 @@ function RtspClient(opts) {
     this.onRtcp = opts.onRtcp || function () {};
     this.onError = opts.onError || function () {};
     this.onPlaying = opts.onPlaying || function () {};
+    this.probeOnly = !!opts.probeOnly;             // stop after DESCRIBE: no SETUP, no PLAY, no session on the camera
+    this.connectTimeout = opts.connectTimeout || 8000;
 
     this.socket = null;
     this.cseq = 0;
@@ -697,7 +699,7 @@ RtspClient.prototype.connect = function () {
     var connected = false;
     var connectTimer = setTimeout(function () {
         if (!connected) self.fail('unreachable', 'No answer from ' + self.host + ':' + self.port + ' (RTSP). Is RTSP enabled on the camera?');
-    }, 8000);
+    }, this.connectTimeout);
     this.socket = net.connect(this.port, this.host, function () {
         connected = true;
         clearTimeout(connectTimer);
@@ -896,6 +898,7 @@ RtspClient.prototype.onDescribe = function (sdpText) {
     log('RTSP_SDP', { video: video.codec, audio: audio ? audio.codec + '/' + audio.clock : (audioNote || 'none'),
                       paramSets: parameterSets.length });
     this.onTrackInfo(this.tracks, audioNote);
+    if (this.probeOnly) return;
     this.setupTrack(0);
 };
 
@@ -949,6 +952,179 @@ RtspClient.prototype.startKeepalive = function () {
         });
     }, every);
 };
+
+/* ============================================================================
+ * Picture size from a parameter set, without decoding anything. The SDP of most
+ * cameras carries the SPS (sprop-parameter-sets / sprop-sps), so a DESCRIBE is
+ * enough to learn "1920x1080 H.264".
+ * ==========================================================================*/
+function SpsReader(nal) {
+    // Drop the emulation-prevention bytes (00 00 03 -> 00 00).
+    var out = [];
+    for (var i = 0; i < nal.length; i++) {
+        if (i >= 2 && nal[i] === 3 && nal[i - 1] === 0 && nal[i - 2] === 0) continue;
+        out.push(nal[i]);
+    }
+    this.b = out;
+    this.pos = 0;
+}
+SpsReader.prototype.bit = function () {
+    var byte = this.b[this.pos >> 3];
+    if (byte === undefined) throw new Error('sps ends early');
+    var v = (byte >> (7 - (this.pos & 7))) & 1;
+    this.pos++;
+    return v;
+};
+SpsReader.prototype.bits = function (n) {
+    var v = 0;
+    for (var i = 0; i < n; i++) v = v * 2 + this.bit();
+    return v;
+};
+SpsReader.prototype.skip = function (n) { this.pos += n; };
+SpsReader.prototype.ue = function () {
+    var zeros = 0;
+    while (this.bit() === 0) { if (++zeros > 32) throw new Error('bad exp-golomb'); }
+    return zeros ? Math.pow(2, zeros) - 1 + this.bits(zeros) : 0;
+};
+SpsReader.prototype.se = function () {
+    var k = this.ue();
+    return (k & 1) ? (k + 1) / 2 : -(k / 2);
+};
+
+/* nal: a Buffer or array holding one SPS NAL unit, starting at its header byte. */
+function h264SpsSize(nal) {
+    var r = new SpsReader(nal);
+    r.skip(8);                                   // NAL header
+    var profile = r.bits(8);
+    r.skip(16);                                  // constraint flags, level
+    r.ue();                                      // sps id
+    var chroma = 1;
+    if ([100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].indexOf(profile) >= 0) {
+        chroma = r.ue();
+        if (chroma === 3) r.skip(1);
+        r.ue(); r.ue(); r.skip(1);               // bit depths, qpprime bypass
+        if (r.bit()) {                           // scaling matrices
+            for (var i = 0; i < (chroma !== 3 ? 8 : 12); i++) {
+                if (!r.bit()) continue;
+                var last = 8, next = 8, size = i < 6 ? 16 : 64;
+                for (var j = 0; j < size; j++) {
+                    if (next !== 0) next = (last + r.se() + 256) % 256;
+                    if (next !== 0) last = next;
+                }
+            }
+        }
+    }
+    r.ue();                                      // log2_max_frame_num
+    var pocType = r.ue();
+    if (pocType === 0) {
+        r.ue();
+    } else if (pocType === 1) {
+        r.skip(1); r.se(); r.se();
+        var cycle = r.ue();
+        for (var c = 0; c < cycle; c++) r.se();
+    }
+    r.ue(); r.skip(1);                           // max_num_ref_frames, gaps
+    var widthMbs = r.ue() + 1;
+    var heightMaps = r.ue() + 1;
+    var frameMbsOnly = r.bit();
+    if (!frameMbsOnly) r.skip(1);
+    r.skip(1);                                   // direct_8x8_inference
+    var left = 0, right = 0, top = 0, bottom = 0;
+    if (r.bit()) { left = r.ue(); right = r.ue(); top = r.ue(); bottom = r.ue(); }
+    var unitX = chroma === 0 ? 1 : (chroma === 3 ? 1 : 2);
+    var unitY = (chroma === 1 ? 2 : 1) * (2 - frameMbsOnly);
+    if (chroma === 0) unitY = 2 - frameMbsOnly;
+    return { width: widthMbs * 16 - unitX * (left + right),
+             height: (2 - frameMbsOnly) * heightMaps * 16 - unitY * (top + bottom) };
+}
+
+function h265SpsSize(nal) {
+    var r = new SpsReader(nal);
+    r.skip(16);                                  // two-byte NAL header
+    r.skip(4);                                   // vps id
+    var subLayers = r.bits(3);
+    r.skip(1);                                   // temporal id nesting
+    r.skip(96);                                  // general profile_tier_level
+    var profilePresent = [], levelPresent = [];
+    for (var i = 0; i < subLayers; i++) { profilePresent.push(r.bit()); levelPresent.push(r.bit()); }
+    if (subLayers > 0) r.skip(2 * (8 - subLayers));
+    for (var k = 0; k < subLayers; k++) {
+        if (profilePresent[k]) r.skip(88);
+        if (levelPresent[k]) r.skip(8);
+    }
+    r.ue();                                      // sps id
+    var chroma = r.ue();
+    if (chroma === 3) r.skip(1);
+    var width = r.ue();
+    var height = r.ue();
+    if (r.bit()) {
+        var left = r.ue(), right = r.ue(), top = r.ue(), bottom = r.ue();
+        var subW = (chroma === 1 || chroma === 2) ? 2 : 1;
+        var subH = chroma === 1 ? 2 : 1;
+        width -= subW * (left + right);
+        height -= subH * (top + bottom);
+    }
+    return { width: width, height: height };
+}
+
+/* codec: 'H264' | 'H265'; sets: parameter-set NAL units from the SDP. Returns {width, height} or null. */
+function videoSize(codec, sets) {
+    try {
+        for (var i = 0; i < sets.length; i++) {
+            var nal = sets[i];
+            if (!nal || !nal.length) continue;
+            if (codec === 'H264' && (nal[0] & 0x1f) === 7) return h264SpsSize(nal);
+            if (codec === 'H265' && ((nal[0] >> 1) & 0x3f) === 33) return h265SpsSize(nal);
+        }
+    } catch (e) {
+        log('SPS_UNREADABLE', e && e.message);
+    }
+    return null;
+}
+
+/* ============================================================================
+ * Probe: is the camera there, and what does it stream? A DESCRIBE and nothing
+ * else: no SETUP, no PLAY, so the camera sees no viewer and the TV decodes nothing.
+ * ==========================================================================*/
+var PROBE_TIMEOUT_MS = 6000;
+
+function probeCamera(params, done) {
+    var p = {
+        host: String(params.host || '').trim(),
+        port: parseInt(params.port, 10) || 554,
+        user: String(params.user || ''),
+        pass: String(params.pass || ''),
+        channel: parseInt(params.channel, 10) || 0,
+        stream: params.stream || 'sub',
+        path: params.path || ''
+    };
+    var finished = false;
+    var client = null;
+    var timer = null;
+    function end(result) {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        try { client.close(); } catch (e) {}
+        done(result);
+    }
+    timer = setTimeout(function () { end({ state: 'offline', code: 'timeout' }); }, PROBE_TIMEOUT_MS);
+    client = new RtspClient({
+        host: p.host, port: p.port, user: p.user, pass: p.pass, paths: defaultRtspPaths(p), audio: false,
+        probeOnly: true, connectTimeout: PROBE_TIMEOUT_MS - 500,
+        onTrackInfo: function (tracks) {
+            var media = tracks[0].media;
+            var size = videoSize(media.codec, tracks[0].parameterSets);
+            end({ state: 'online', video: { codec: media.codec, width: size ? size.width : 0, height: size ? size.height : 0 } });
+        },
+        // Only "could not connect" means offline. A camera that answers with an error (wrong login, wrong
+        // path, busy) is there.
+        onError: function (code, message) {
+            end({ state: code === 'unreachable' ? 'offline' : 'online', code: code, message: message });
+        }
+    });
+    client.connect();
+}
 
 /* ============================================================================
  * Session: one camera stream, from RTSP to the TS ring buffer.
@@ -1380,6 +1556,16 @@ function handle(req, res) {
             sendJson(res, 200, { ok: true, id: s.id, slot: s.slot, url: s.rtsp.url() });
         });
     }
+    if (path === '/probe' && req.method === 'POST') {
+        return readJsonBody(req, function (err, body) {
+            if (err) return sendJson(res, 400, { ok: false, error: err.message });
+            if (!body.host) return sendJson(res, 400, { ok: false, error: 'host required' });
+            probeCamera(body, function (result) {
+                result.ok = true;
+                sendJson(res, 200, result);
+            });
+        });
+    }
     if (path === '/stop' && req.method === 'POST') {
         if (u.query.tiles) {
             for (var slotName in sessions) if (slotName !== 'main') sessions[slotName].stop();
@@ -1443,6 +1629,10 @@ module.exports = {
     TsMuxer: TsMuxer,
     RtspClient: RtspClient,
     defaultRtspPaths: defaultRtspPaths,
+    h264SpsSize: h264SpsSize,
+    h265SpsSize: h265SpsSize,
+    videoSize: videoSize,
+    probeCamera: probeCamera,
     startSession: startSession,
     currentSession: function (slot) { return sessions[slotOf(slot)]; },
     sessions: sessions,
