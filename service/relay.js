@@ -668,6 +668,7 @@ function RtspClient(opts) {
     this.onRtcp = opts.onRtcp || function () {};
     this.onError = opts.onError || function () {};
     this.onPlaying = opts.onPlaying || function () {};
+    this.onConnect = opts.onConnect || function () {};
     this.probeOnly = !!opts.probeOnly;             // stop after DESCRIBE: no SETUP, no PLAY, no session on the camera
     this.connectTimeout = opts.connectTimeout || 8000;
 
@@ -704,6 +705,7 @@ RtspClient.prototype.connect = function () {
         connected = true;
         clearTimeout(connectTimer);
         try { self.socket.setNoDelay(true); } catch (e) {}
+        self.onConnect();
         self.describeNext();
     });
     this.socket.on('data', function (chunk) { self.onData(chunk); });
@@ -1099,6 +1101,7 @@ function probeCamera(params, done) {
         path: params.path || ''
     };
     var finished = false;
+    var connected = false;
     var client = null;
     var timer = null;
     function end(result) {
@@ -1108,10 +1111,14 @@ function probeCamera(params, done) {
         try { client.close(); } catch (e) {}
         done(result);
     }
-    timer = setTimeout(function () { end({ state: 'offline', code: 'timeout' }); }, PROBE_TIMEOUT_MS);
+    // No answer in time: offline only if not even the connection was made. A camera that connected but is slow to
+    // describe itself (busy with other viewers) is still there.
+    var limit = Math.max(500, Math.min(PROBE_TIMEOUT_MS, parseInt(params.timeoutMs, 10) || PROBE_TIMEOUT_MS));
+    timer = setTimeout(function () { end({ state: connected ? 'online' : 'offline', code: 'timeout' }); }, limit);
     client = new RtspClient({
         host: p.host, port: p.port, user: p.user, pass: p.pass, paths: defaultRtspPaths(p), audio: false,
-        probeOnly: true, connectTimeout: PROBE_TIMEOUT_MS - 500,
+        probeOnly: true, connectTimeout: limit - 100,
+        onConnect: function () { connected = true; },
         onTrackInfo: function (tracks) {
             var media = tracks[0].media;
             var size = videoSize(media.codec, tracks[0].parameterSets);
