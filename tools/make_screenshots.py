@@ -14,13 +14,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'docs', 'screenshots')
 NAMES = ['Front door', 'Garden', 'Garage', 'Living room', 'Driveway', 'Back yard', 'Side gate', 'Kitchen',
          'Hallway', 'Porch', 'Shed', 'Nursery', 'Office', 'Basement', 'Balcony', 'Pool']
-K = dict(LEFT=37, UP=38, RIGHT=39, DOWN=40, ENTER=13, BACK=10009)   # the remote's key codes
+K = dict(LEFT=37, UP=38, RIGHT=39, DOWN=40, ENTER=13, BACK=10009, RED=403)   # the remote's key codes
 
 
 def camera(n, name):
     return {'id': 'c%d' % n, 'name': name, 'host': '192.168.1.%d' % (20 + n), 'user': 'viewer', 'password': 'example',
             'channel': 0, 'port': '80', 'scheme': 'http', 'mode': 'rtsp', 'stream': 'sub', 'audio': 'off', 'player': 'auto',
-            'rtspPort': '554', 'rtspPath': '/live0', 'rtspPlayer': 'auto', 'autoconnect': 'off'}
+            'rtspPort': '554', 'rtspPath': '/live0', 'rtspPlayer': 'auto'}
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -66,10 +66,17 @@ def main():
 
         # the camera screen in each view size
         shot('camera-screen')                               # View: 4
-        for label, name in (('8', 'view-8'), ('16', 'view-16'), ('2', 'view-2')):
+        for name in ('view-8', 'view-16', 'view-2'):
             page.click('#cam-view')
             shot(name)
         page.click('#cam-view')                             # back to View: 4
+        page.click('#cam-settings')                         # Settings slides in from the right
+        page.wait_for_timeout(400)
+        shot('settings')
+        page.click('#set-launch')                           # the dropdown under Open camera on launch
+        press(K['DOWN']); press(K['DOWN'])
+        shot('settings-dropdown')
+        press(K['BACK']); press(K['BACK'])
 
         # hold OK on a camera: its options, and moving it
         press(K['RIGHT'])
@@ -83,8 +90,15 @@ def main():
         press(K['BACK'])                                    # put it back
 
         # the add-camera form
+        def focus_field(attr, value):
+            for _ in range(30):
+                if page.evaluate("(a) => { const r = document.querySelector('.row.focused'); return r ? r.getAttribute(a[0]) : ''; }", [attr]) == value:
+                    return
+                press(K['DOWN'])
+
         page.click('#cam-add')
         page.wait_for_timeout(250)
+        press(K['DOWN'])                                    # the first row is Add (camera or NVR)
         for code_text in ('Front door', '192.168.1.40'):    # name, then address
             press(K['ENTER']); page.keyboard.type(code_text); press(K['ENTER']); press(K['DOWN'])
         press(K['DOWN'])                                    # username stays as it is
@@ -99,8 +113,46 @@ def main():
         shot('add-camera-rtsp')
         press(K['BACK'])
 
+        # an NVR is added once: address and channel count
+        page.click('#cam-add')
+        page.wait_for_timeout(250)
+        press(K['RIGHT'])                                   # Add: NVR
+        press(K['DOWN'])
+        for code_text in ('Garage', '192.168.1.60'):
+            press(K['ENTER']); page.keyboard.type(code_text); press(K['ENTER']); press(K['DOWN'])
+        focus_field('data-field', 'nvrCount')
+        press(K['RIGHT']); press(K['RIGHT'])                # 4 -> 6 channels
+        shot('add-nvr')
+        press(K['BACK'])
+
+        # Test connection: a camera that refuses the login highlights the password field
+        page.route('**/192.168.1.40/**', lambda route: route.fulfill(status=401, headers={'Access-Control-Allow-Origin': '*'}, body=''))
+        page.click('#cam-add')
+        page.wait_for_timeout(250)
+        press(K['DOWN'])
+        for code_text in ('Front door', '192.168.1.40'):
+            press(K['ENTER']); page.keyboard.type(code_text); press(K['ENTER']); press(K['DOWN'])
+        press(K['DOWN'])
+        press(K['ENTER']); page.keyboard.type('wrong'); press(K['ENTER'])
+        focus_field('data-field', 'mode'); press(K['RIGHT'])   # HTTP-FLV: the test needs no relay
+        focus_field('data-action', 'test'); press(K['ENTER'])
+        page.wait_for_timeout(600)
+        shot('test-connection')
+        press(K['BACK'])
+
+        # Check for updates: a newer release (answered here by a stand-in for GitHub)
+        page.route('https://api.github.com/**', lambda route: route.fulfill(
+            status=200, headers={'Access-Control-Allow-Origin': '*'}, content_type='application/json', body=json.dumps({'tag_name': 'v9.9.9'})))
+        page.click('#cam-settings')
+        page.click('#set-update')
+        page.wait_for_timeout(500)
+        shot('update-available')
+        press(K['BACK'])
+        press(K['BACK'])
+
         # about
-        page.click('#cam-about')
+        page.click('#cam-settings')
+        page.click('#set-about')
         shot('about')
         print('page errors:', errors)
         browser.close()
