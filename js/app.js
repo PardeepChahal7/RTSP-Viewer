@@ -15,8 +15,9 @@
  * Several cameras (or NVR channels) can be saved. The main screen is a tile grid
  * of them, each with a refreshing snapshot; OK watches, the toolbar adds and edits.
  *
- * Everything stays on the local network; the only thing the app talks to is
- * the camera / NVR the user typed in, and the relay on the TV itself.
+ * Everything stays on the local network; the app talks to the camera / NVR the
+ * user typed in and to the relay on the TV itself. The one exception is Settings >
+ * Check for updates, which asks GitHub for the newest release, only when chosen.
  */
 (function () {
     'use strict';
@@ -26,13 +27,13 @@
     var VIEW_KEY = STORAGE_PREFIX + 'view';            // how many cameras fit on the main screen
     var VIEW_ORDER = ['2', '4', '8', '16'];
     var VIEW_MODES = {                                 // info = height of the name area under each picture
-        '2': { cols: 2, rows: 1, info: 92 },
-        '4': { cols: 2, rows: 2, info: 84 },
-        '8': { cols: 4, rows: 2, info: 74 },
-        '16': { cols: 4, rows: 4, info: 52 }
+        '2': { cols: 2, rows: 1, info: 132 },          // name, address and the status line
+        '4': { cols: 2, rows: 2, info: 112 },
+        '8': { cols: 4, rows: 2, info: 98 },
+        '16': { cols: 4, rows: 4, info: 64 }
     };
     var TILE_GAP = 16;
-    var APP_VERSION = '1.0.0';                         // keep equal to the version in config.xml (a test checks it)
+    var APP_VERSION = '1.1.0';                         // keep equal to the version in config.xml (a test checks it)
     var LIVE_KEY = STORAGE_PREFIX + 'live';            // live tiles: off | 2 | 4 | focus (one live tile that follows the highlight)
     var LIVE_CHOICES = ['off', '2', '4', 'focus'];
     var LIVE_START_GAP_MS = 700;                       // connect the cameras one after another, not all at once
@@ -44,6 +45,21 @@
     var LIVE_GUARD_KEY = STORAGE_PREFIX + 'live-guard';  // present while tiles run; still there at launch = the app died
     var TILE_PAUSED_LIMIT_MS = 4000;                   // frames but still paused after this long: the TV refuses to play
     var RELAY_BASE = 'http://127.0.0.1:8139';
+    var LAUNCH_KEY = STORAGE_PREFIX + 'launch-camera'; // Settings: the camera that opens when the app starts ('' = none)
+    var GROW_KEY = STORAGE_PREFIX + 'focus-grow';      // Settings: the highlighted tile enlarges slightly (on | off)
+    var ONLINE_KEY = STORAGE_PREFIX + 'online-status'; // Settings: Online / Offline since line on live tiles (on | off)
+    var BADGE_KEY = STORAGE_PREFIX + 'stream-badge';   // Settings: "1080p H.264" badge on live tiles (on | off)
+    var SEEN_KEY = STORAGE_PREFIX + 'seen';            // per camera: last seen online, or offline since
+    var RELEASES_API = 'https://api.github.com/repos/PardeepChahal7/RTSP-Viewer/releases/latest';
+    var UPDATE_TIMEOUT_MS = 10000;
+    var TEST_SLOT = 'test';                            // relay slot used by Test connection
+    var TEST_TIMEOUT_MS = 15000;
+    var PROBE_MS = 60000;                              // how often every camera is checked while the camera screen is open
+    var PROBE_FIRST_MS = 1500;                         // the first check waits a moment, so live tiles start first
+    var PROBE_GAP_MS = 300;                            // between two cameras
+    var PROBE_TIMEOUT_MS = 7000;
+    var SEEN_SAVE_MS = 30000;                          // how often "last seen online" is written to storage while a tile runs
+    var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
     // Samsung TV remote key codes. Arrows / Enter are standard; the rest are Tizen-specific.
     var KEY = {
@@ -51,7 +67,7 @@
         RETURN: 10009, EXIT: 10182,
         PLAY: 415, PAUSE: 19, PLAY_PAUSE: 10252, STOP: 413,
         CH_UP: 427, CH_DOWN: 428,
-        GREEN: 404, YELLOW: 405, BLUE: 406
+        RED: 403, GREEN: 404, YELLOW: 405, BLUE: 406
     };
 
     var DEFAULTS = {
@@ -67,12 +83,13 @@
         mode: 'rtsp',           // 'rtsp' | 'flv'
         rtspPort: '554',
         rtspPath: '',           // '' = the standard paths
-        rtspPlayer: 'auto',     // 'auto' | 'mse' | 'avplay'
-        autoconnect: 'off'
+        rtspPlayer: 'auto'      // 'auto' | 'mse' | 'avplay'
     };
 
     // Display names for toggle values that are not self-explanatory.
     var LABELS = {
+        camera: 'One camera',
+        nvr: 'NVR (all its channels)',
         flv: 'HTTP-FLV (H.264)',
         rtsp: 'RTSP via relay (H.264 / H.265)',
         auto: 'Automatic',
@@ -131,7 +148,17 @@
         camEdit: document.getElementById('cam-edit'),
         camLive: document.getElementById('cam-live'),
         camView: document.getElementById('cam-view'),
-        camAbout: document.getElementById('cam-about'),
+        camSettings: document.getElementById('cam-settings'),
+        settings: document.getElementById('settings'),
+        settingsItems: document.getElementById('settings-items'),
+        update: document.getElementById('view-update'),
+        updateTitle: document.getElementById('update-title'),
+        updateSub: document.getElementById('update-sub'),
+        updateText: document.getElementById('update-text'),
+        updateQrs: document.getElementById('update-qrs'),
+        qrRelease: document.getElementById('qr-release'),
+        qrInstall: document.getElementById('qr-install'),
+        updateKeys: document.getElementById('update-keys'),
         about: document.getElementById('view-about'),
         aboutVersion: document.getElementById('about-version'),
         aboutStorage: document.getElementById('about-storage'),
@@ -142,18 +169,38 @@
 
     var rows = Array.prototype.slice.call(el.form.querySelectorAll('.focusable'));
     var focusedRow = null;
-    var currentView = 'cameras';    // 'cameras' | 'setup' (add / edit) | 'player'
+    var currentView = 'cameras';    // 'cameras' | 'setup' (add / edit) | 'player' | 'about' | 'update'
 
     var camTiles = [];              // tile elements on the camera screen
     var camTile = 0;                // focused tile
     var camZone = 'grid';           // 'grid' | 'toolbar'
-    var camToolbar = 0;             // 0 = Add camera, 1 = Manage cameras, 2 = Live view, 3 = View, 4 = About
+    var camToolbar = 0;             // 0 = Add camera, 1 = Manage cameras, 2 = Live view, 3 = View, 4 = Settings
     var editMode = false;           // OK on a tile edits it instead of watching
     var editingCamera = null;       // camera being edited, null while adding a new one
     var playingIndex = -1;          // index in `cameras` of the camera on screen
     var deleteArmed = false;        // first OK on Delete asks for confirmation
     var liveSetting = loadLiveSetting();
     var viewMode = loadViewMode();
+    var launchCameraId = loadLaunch();   // id of the camera to open on launch, '' for none
+    var focusGrow = loadFlag(GROW_KEY, true);
+    var onlineStatus = loadFlag(ONLINE_KEY, true);
+    var streamBadge = loadFlag(BADGE_KEY, true);
+    var seen = loadSeen();          // camera id -> { s: 'on' | 'off', t: time, l: last seen online }
+    var lastSeenSave = 0;
+    var settingsOpen = false;       // the Settings overlay on the camera screen
+    var settingsFocus = 0;
+    var launchOpen = false;         // the "Open camera on launch" dropdown is showing
+    var launchFocus = 0;            // the highlighted option in it
+    var returnToSettings = false;   // About / Check for updates were opened from Settings: reopen it on the way back
+    var testToken = 0;              // Test connection: bumps on every start and stop, so late answers do nothing
+    var testBusy = false;
+    var testRelay = false;          // the relay holds the test slot
+    var updateToken = 0;            // Check for updates: same idea
+    var updateState = null;         // 'checking' | 'uptodate' | 'available' | 'error'
+    var idCounter = 0;
+    var probeTimer = null;          // the next round of status checks
+    var probeRun = 0;               // bumps on every start and stop, so late answers do nothing
+    var relayCanProbe = true;       // false when there is no relay, or an older one that has no /probe
     var camPage = 0;                // page of the camera screen (tiles beyond the view size go to the next page)
     var tileGeo = null;             // where the 16:9 picture sits inside a tile
     var decoderCap = 99;            // lowered when the TV turns out to decode fewer streams at once
@@ -208,7 +255,8 @@
     }
 
     function newCameraId() {
-        return 'c' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
+        idCounter += 1;   // an NVR makes dozens of cameras in the same millisecond
+        return 'c' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36) + idCounter.toString(36);
     }
 
     function normalizeCamera(raw) {
@@ -218,6 +266,84 @@
             cam.name = cam.host;
         }
         return cam;
+    }
+
+    // null when never chosen (a 1.0.0 per-camera "connect on launch" is then carried over), '' for off.
+    function loadLaunch() {
+        try {
+            var saved = window.localStorage.getItem(LAUNCH_KEY);
+            return saved === null ? null : saved;
+        } catch (e) {
+            return '';
+        }
+    }
+
+    function saveLaunch() {
+        try {
+            window.localStorage.setItem(LAUNCH_KEY, launchCameraId || '');
+        } catch (e) {
+            // Storage unavailable: the choice lasts until the app closes.
+        }
+    }
+
+    function loadFlag(key, fallback) {
+        try {
+            var saved = window.localStorage.getItem(key);
+            if (saved === 'on' || saved === 'off') {
+                return saved === 'on';
+            }
+        } catch (e) {
+            // Storage unavailable: use the default.
+        }
+        return fallback;
+    }
+
+    function saveFlag(key, on) {
+        try {
+            window.localStorage.setItem(key, on ? 'on' : 'off');
+        } catch (e) {
+            // Storage unavailable: the choice lasts until the app closes.
+        }
+    }
+
+    function loadSeen() {
+        try {
+            var data = JSON.parse(window.localStorage.getItem(SEEN_KEY) || '{}');
+            if (data && typeof data === 'object' && !Array.isArray(data)) {
+                return data;
+            }
+        } catch (e) {
+            // Unreadable: start empty.
+        }
+        return {};
+    }
+
+    function saveSeen() {
+        lastSeenSave = Date.now();
+        var keep = {};
+        cameras.forEach(function (cam) {
+            if (seen[cam.id]) {
+                keep[cam.id] = seen[cam.id];
+            }
+        });
+        seen = keep;
+        try {
+            window.localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
+        } catch (e) {
+            // Storage unavailable: the times last until the app closes.
+        }
+    }
+
+    // 14:32 today, "Nov 19 14:32" on another day.
+    function clockText(ms) {
+        var d = new Date(ms);
+        var two = function (n) { return (n < 10 ? '0' : '') + n; };
+        var time = two(d.getHours()) + ':' + two(d.getMinutes());
+        var now = new Date();
+        if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
+            return time;
+        }
+        return MONTHS[d.getMonth()] + ' ' + d.getDate() + ' ' + time;
     }
 
     function cameraLabel(cam) {
@@ -411,6 +537,9 @@
             item = item || {};
             var cam = normalizeCamera(item);
             list[index] = cam;
+            if (item.autoconnect === 'on' && !info.legacyLaunch) {
+                info.legacyLaunch = cam.id;   // 1.0.0 kept this on each camera
+            }
             function next() {
                 remaining -= 1;
                 if (!remaining) {
@@ -523,17 +652,26 @@
         return rows.filter(function (row) { return !row.classList.contains('hidden'); });
     }
 
-    // Rows marked data-mode only apply to one connection mode; rows marked
-    // data-existing (Delete) only exist while editing a saved camera.
+    // Rows marked data-mode only apply to one connection mode; data-kind to adding one camera or a whole NVR;
+    // data-existing (Delete) only exist while editing a saved camera, data-new-only only while adding.
+    function rowHidden(row) {
+        var mode = row.getAttribute('data-mode');
+        if (mode && mode !== settings.mode) {
+            return true;
+        }
+        var kind = row.getAttribute('data-kind');
+        if (kind && kind !== settings.kind) {
+            return true;
+        }
+        if (row.hasAttribute('data-existing') && !editingCamera) {
+            return true;
+        }
+        return row.hasAttribute('data-new-only') && !!editingCamera;
+    }
+
     function applyModeVisibility() {
         rows.forEach(function (row) {
-            var mode = row.getAttribute('data-mode');
-            if (mode) {
-                row.classList.toggle('hidden', mode !== settings.mode);
-            }
-            if (row.hasAttribute('data-existing')) {
-                row.classList.toggle('hidden', !editingCamera);
-            }
+            row.classList.toggle('hidden', rowHidden(row));
         });
     }
 
@@ -591,7 +729,7 @@
         index = (index + direction + options.length) % options.length;
         settings[field] = options[index];
         renderRow(row);
-        if (field === 'mode') {
+        if (field === 'mode' || field === 'kind') {
             applyModeVisibility();
         }
     }
@@ -607,6 +745,9 @@
 
     function adjustRow(row, direction) {
         var type = row.getAttribute('data-type');
+        if (type !== 'text' && row.getAttribute('data-field') !== 'password') {
+            clearFieldProblems();
+        }
         if (type === 'toggle') {
             cycleOption(row, direction);
         } else if (type === 'stepper') {
@@ -630,6 +771,10 @@
             deleteFromForm(row);
             return;
         }
+        if (action === 'test') {
+            testConnection();
+            return;
+        }
         var type = row.getAttribute('data-type');
         if (type === 'text') {
             // Hand DOM focus to the input: the TV's on-screen keyboard opens.
@@ -641,50 +786,314 @@
 
     function commitInput(input) {
         var field = input.parentNode.getAttribute('data-field');
-        settings[field] = input.value.trim();
+        var value = input.value.trim();
+        if (settings[field] !== value) {
+            clearFieldProblems();   // the person fixed something: the marks no longer apply
+        }
+        settings[field] = value;
     }
 
-    function showSetupMessage(text) {
+    // kind: '' (a problem), 'ok' (it worked) or 'info' (in progress)
+    function showSetupMessage(text, kind) {
         el.setupMessage.textContent = text || '';
+        el.setupMessage.className = kind || '';
     }
 
+    function fieldRow(name) {
+        return el.form.querySelector('[data-field="' + name + '"]');
+    }
+
+    function clearFieldProblems() {
+        rows.forEach(function (row) {
+            row.classList.remove('bad');
+            var note = row.querySelector('.row-error');
+            if (note) {
+                row.removeChild(note);
+            }
+        });
+        showSetupMessage('');
+    }
+
+    // Mark the fields that need fixing (red outline), put the plain-language reason under the first
+    // one that is on screen, and move the highlight there.
+    function flagField(fields, message) {
+        clearFieldProblems();
+        var shown = (fields || []).map(fieldRow).filter(function (row) {
+            return row && !row.classList.contains('hidden');
+        });
+        shown.forEach(function (row) { row.classList.add('bad'); });
+        if (shown.length) {
+            var note = document.createElement('div');
+            note.className = 'row-error';
+            note.textContent = message;
+            shown[0].appendChild(note);
+            setFocus(shown[0]);
+        }
+        showSetupMessage(message);
+    }
+
+    // null when the form is fine, else { fields: [data-field names], message }
     function validateSettings() {
         if (!settings.host) {
-            return 'Enter the camera IP address first.';
+            return { fields: ['host'], message: 'Enter the camera IP address first.' };
         }
         if (settings.mode === 'rtsp') {
             if (settings.rtspPort && !/^\d+$/.test(settings.rtspPort)) {
-                return 'RTSP port must be a number.';
+                return { fields: ['rtspPort'], message: 'The RTSP port must be a number, usually 554.' };
             }
         } else if (settings.port && !/^\d+$/.test(settings.port)) {
-            return 'Port must be a number.';
+            return { fields: ['port'], message: 'The HTTP port must be a number, usually 80.' };
         }
         return null;
+    }
+
+    // ---- Test connection: try the camera with what is on the form, before anything is saved
+
+    function setTestButton(text) {
+        var row = el.form.querySelector('[data-action="test"]');
+        if (row) {
+            row.textContent = text;
+        }
+    }
+
+    function stopTest() {
+        testToken += 1;
+        if (testBusy) {
+            testBusy = false;
+            setTestButton('Test connection');
+        }
+        if (testRelay) {
+            testRelay = false;
+            relayRequest('POST', '/stop?slot=' + TEST_SLOT, {}, function () {});
+        }
+    }
+
+    function cancelTest() {
+        stopTest();
+        showSetupMessage('Test cancelled.', 'info');
+    }
+
+    function testFailure(fields, message) {
+        return { ok: false, fields: fields, message: message };
+    }
+
+    function testChannelField() {
+        return settings.kind === 'nvr' ? 'nvrCount' : 'channel';
+    }
+
+    // The relay's error code, in words a person can act on. Each one names the field to look at.
+    function describeRtspFailure(st, opts) {
+        var port = opts.rtspPort || '554';
+        switch (st.errorCode) {
+            case 'auth':
+                return testFailure(['password', 'user'], 'Wrong username or password: the camera refused the login (401).');
+            case 'unreachable':
+                return testFailure(['host', 'rtspPort'], 'Cannot reach ' + opts.host + ' on RTSP port ' + port +
+                    '. Check the IP address, that the TV is on the same network, and that RTSP is switched on in the camera.');
+            case 'notfound':
+                return opts.rtspPath
+                    ? testFailure(['rtspPath'], 'The camera has no stream at that RTSP path (404). Check the path, or leave it empty to try the standard ones.')
+                    : testFailure([testChannelField(), 'rtspPath'], 'The camera has no stream at the standard RTSP paths (404). Check the channel number, or fill in the RTSP path.');
+            case 'busy':
+                return testFailure(['host'], 'The camera has too many viewers right now. Close the camera app elsewhere and test again.');
+            default:
+                return testFailure([], st.error || 'The camera stopped the stream.');
+        }
+    }
+
+    function runRtspTest(opts, token, done) {
+        ensureRelay(function (err) {
+            if (token !== testToken) {
+                return;
+            }
+            if (err) {
+                done(testFailure([], err.message));
+                return;
+            }
+            relayRequest('POST', '/start', {
+                slot: TEST_SLOT,
+                host: opts.host,
+                port: parseInt(opts.rtspPort, 10) || 554,
+                user: opts.user,
+                pass: opts.password,
+                channel: opts.channel,
+                stream: opts.stream,
+                path: opts.rtspPath,
+                audio: false
+            }, function (err2, data) {
+                if (token !== testToken) {
+                    return;
+                }
+                if (err2 || !data.ok) {
+                    done(testFailure([], 'The relay could not start the test' + (data && data.error ? ': ' + data.error : '.')));
+                    return;
+                }
+                testRelay = true;
+                var since = Date.now();
+                (function poll() {
+                    relayRequest('GET', '/status?slot=' + TEST_SLOT, null, function (err3, st) {
+                        if (token !== testToken) {
+                            return;
+                        }
+                        if (err3) {
+                            done(testFailure([], 'Lost contact with the relay.'));
+                            return;
+                        }
+                        if (st.state === 'error') {
+                            done(describeRtspFailure(st, opts));
+                            return;
+                        }
+                        if (st.state === 'playing') {
+                            var codec = st.video ? codecName(st.video.codec) : '';
+                            done({ ok: true, message: 'Connection works' + (codec ? ': ' + codec + ' video' : '') + ' from ' + opts.host + '.' });
+                            return;
+                        }
+                        if (Date.now() - since > TEST_TIMEOUT_MS) {
+                            done(st.state === 'waiting'
+                                ? testFailure(['stream', 'rtspPath'], 'The camera answered but sent no picture. Try the other stream (Sub or Main), or fill in the RTSP path.')
+                                : testFailure(['host', 'rtspPort'], 'The camera did not answer in time. Check the IP address and RTSP port.'));
+                            return;
+                        }
+                        setTimeout(poll, 500);
+                    });
+                }());
+            });
+        });
+    }
+
+    // HTTP-FLV: ask for the stream and look only at the answer's status line.
+    function runFlvTest(opts, token, done) {
+        var finished = false;
+        var xhr = new XMLHttpRequest();
+        var timer = null;
+        function end(result) {
+            if (finished) {
+                return;
+            }
+            finished = true;
+            clearTimeout(timer);
+            try {
+                xhr.abort();
+            } catch (e) {
+                // Ignore.
+            }
+            if (token === testToken) {
+                done(result);
+            }
+        }
+        function unreachable() {
+            end(testFailure(['host', 'port'], 'Cannot reach ' + opts.host + (opts.port && opts.port !== '80' ? ':' + opts.port : '') +
+                '. Check the IP address, the HTTP port and that the TV is on the same network.'));
+        }
+        timer = setTimeout(unreachable, TEST_TIMEOUT_MS);
+        xhr.open('GET', buildStreamUrl(opts), true);
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState < 2 || finished) {
+                return;
+            }
+            var status = xhr.status;
+            if (status >= 200 && status < 300) {
+                end({ ok: true, message: 'Connection works: the camera is sending its FLV stream.' });
+            } else if (status === 401 || status === 403) {
+                end(testFailure(['password', 'user'], 'Wrong username or password: the camera refused the login (' + status + ').'));
+            } else if (status === 404) {
+                end(testFailure([testChannelField()], 'The camera is there but has no stream at that channel (404). Check the channel number and that the camera supports FLV.'));
+            } else if (status === 0) {
+                unreachable();
+            } else {
+                end(testFailure([], 'The camera answered with error ' + status + '.'));
+            }
+        };
+        xhr.onerror = unreachable;
+        xhr.ontimeout = unreachable;
+        xhr.send();
+    }
+
+    function testConnection() {
+        if (testBusy) {
+            return;
+        }
+        clearFieldProblems();
+        var problem = validateSettings();
+        if (problem) {
+            flagField(problem.fields, problem.message);
+            return;
+        }
+        stopTest();
+        var token = testToken;
+        var opts = {};
+        Object.keys(DEFAULTS).forEach(function (key) { opts[key] = settings[key]; });
+        if (settings.kind === 'nvr') {
+            opts.channel = 1;   // channel 1 stands in for the whole NVR
+        }
+        testBusy = true;
+        setTestButton('Testing…  RETURN cancels');
+        showSetupMessage('Testing the connection…', 'info');
+        var done = function (result) {
+            if (token !== testToken) {
+                return;
+            }
+            stopTest();
+            if (result.ok) {
+                showSetupMessage(result.message, 'ok');
+            } else {
+                flagField(result.fields, result.message);
+            }
+        };
+        if (opts.mode === 'rtsp') {
+            runRtspTest(opts, token, done);
+        } else {
+            runFlvTest(opts, token, done);
+        }
     }
 
     // Validate the form and store it: updates the camera being edited, or adds a new one.
     function commitForm() {
         var problem = validateSettings();
         if (problem) {
-            showSetupMessage(problem);
-            setFocus(el.form.querySelector('[data-field="host"]'));
+            flagField(problem.fields, problem.message);
             return null;
         }
+        stopTest();
         showSetupMessage('');
         if (!settings.name) {
             settings.name = settings.host;
         }
         var cam = editingCamera;
-        if (!cam) {
-            cam = { id: newCameraId() };
-            cameras.push(cam);
+        if (!cam && settings.kind === 'nvr') {
+            cam = addNvrChannels();
+        } else {
+            if (!cam) {
+                cam = { id: newCameraId() };
+                cameras.push(cam);
+            }
+            Object.keys(DEFAULTS).forEach(function (key) { cam[key] = settings[key]; });
         }
-        Object.keys(DEFAULTS).forEach(function (key) { cam[key] = settings[key]; });
         editingCamera = cam;
         saveCameras();
         camTile = cameras.indexOf(cam);
         camZone = 'grid';
         return cam;
+    }
+
+    // An NVR is entered once: one camera per channel, 1 to the channel count, all sharing the address and login.
+    // The first one is returned.
+    function addNvrChannels() {
+        var count = Math.max(1, Math.min(63, parseInt(settings.nvrCount, 10) || 1));
+        var first = null;
+        for (var channel = 1; channel <= count; channel++) {
+            var cam = { id: newCameraId(), name: settings.name + ' ' + channel, channel: channel };
+            Object.keys(DEFAULTS).forEach(function (key) {
+                if (key !== 'name' && key !== 'channel') {
+                    cam[key] = settings[key];
+                }
+            });
+            cameras.push(cam);
+            first = first || cam;
+        }
+        pendingNotice = 'Added ' + count + ' channel' + (count === 1 ? '' : 's') + ' from ' + settings.host +
+            '. Hold OK on a camera to edit, duplicate or remove it.';
+        return first;
     }
 
     function startFromForm() {
@@ -726,9 +1135,12 @@
     function openEditor(cam) {
         editingCamera = cam || null;
         settings = cam ? cameraToSettings(cam) : cloneDefaults();
+        settings.kind = 'camera';   // not saved with the camera: only used while adding
+        settings.nvrCount = 4;
+        stopTest();
+        clearFieldProblems();
         disarmDelete();
         showPassword = false;
-        showSetupMessage('');
         el.setupTitle.textContent = cam ? 'Edit camera' : 'Add camera';
         showView('setup');
         renderForm();
@@ -743,11 +1155,20 @@
     // ------------------------------------------------------------------ views
 
     function showView(name) {
+        if (currentView === 'setup' && name !== 'setup') {
+            stopTest();   // leaving the form: free the relay slot the test used
+        }
         currentView = name;
         el.cameras.classList.toggle('hidden', name !== 'cameras');
         el.setup.classList.toggle('hidden', name !== 'setup');
         el.player.classList.toggle('hidden', name !== 'player');
         el.about.classList.toggle('hidden', name !== 'about');
+        el.update.classList.toggle('hidden', name !== 'update');
+        if (name === 'cameras') {
+            startProbing();
+        } else {
+            stopProbing();
+        }
         if (name !== 'cameras') {
             stopLiveTiles();
         }
@@ -767,7 +1188,9 @@
         return APP_VERSION;
     }
 
-    function openAbout() {
+    function openAbout(fromSettings) {
+        returnToSettings = fromSettings === true;
+        closeSettings();
         el.aboutVersion.textContent = 'Version ' + appVersion();
         el.aboutStorage.textContent = vault.encrypted
             ? 'Camera user names and passwords are stored encrypted on this TV.'
@@ -780,7 +1203,148 @@
             case KEY.RETURN:
             case KEY.ENTER:
             case KEY.BLUE:
-                showCameras();
+                leaveSubScreen();
+                break;
+            case KEY.EXIT:
+                exitApp();
+                break;
+            default:
+                return;
+        }
+        event.preventDefault();
+    }
+
+    // Back from About or Check for updates: the camera screen, with Settings open again if that is where we came from.
+    function leaveSubScreen() {
+        updateToken += 1;
+        var back = returnToSettings;
+        returnToSettings = false;
+        showCameras();
+        if (back) {
+            openSettings(true);
+        }
+    }
+
+    // ---- Check for updates: ask GitHub for the newest release; if it is newer, show QR codes for it
+
+    function versionParts(text) {
+        return String(text || '').replace(/^[^0-9]*/, '').split('.').map(function (n) { return parseInt(n, 10) || 0; });
+    }
+
+    // 1 when a is newer than b, -1 when older, 0 when the same.
+    function compareVersions(a, b) {
+        var x = versionParts(a);
+        var y = versionParts(b);
+        for (var i = 0; i < Math.max(x.length, y.length); i++) {
+            var diff = (x[i] || 0) - (y[i] || 0);
+            if (diff) {
+                return diff > 0 ? 1 : -1;
+            }
+        }
+        return 0;
+    }
+
+    function renderUpdate(view) {
+        updateState = view.state;
+        el.updateTitle.textContent = view.title;
+        el.updateSub.textContent = view.sub || '';
+        el.updateText.textContent = view.text || '';
+        el.updateQrs.classList.toggle('hidden', !view.release);
+        el.qrRelease.classList.toggle('hidden', !view.release);
+        el.qrInstall.classList.toggle('hidden', !view.install);
+        el.updateKeys.textContent = view.state === 'error' ? 'OK try again   RETURN back' : 'RETURN back';
+    }
+
+    function openUpdate(fromSettings) {
+        returnToSettings = fromSettings === true;
+        closeSettings();
+        showView('update');
+        runUpdateCheck();
+    }
+
+    function runUpdateCheck() {
+        updateToken += 1;
+        var token = updateToken;
+        var mine = appVersion();
+        var finished = false;
+        renderUpdate({ state: 'checking', title: 'Checking for updates…', sub: 'Version ' + mine + ' is installed.' });
+        function fail(text) {
+            if (finished || token !== updateToken) {
+                return;
+            }
+            finished = true;
+            renderUpdate({ state: 'error', title: 'Could not check for updates', sub: 'Version ' + mine + ' is installed.', text: text, release: true });
+        }
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', RELEASES_API, true);
+        xhr.timeout = UPDATE_TIMEOUT_MS;
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== 4 || finished || token !== updateToken) {
+                return;
+            }
+            if (xhr.status === 0) {
+                fail('GitHub could not be reached. Check that the TV is connected to the internet. The code below opens the releases page on your phone.');
+                return;
+            }
+            if (xhr.status === 404) {
+                fail('No release has been published on GitHub yet.');
+                return;
+            }
+            if (xhr.status !== 200) {
+                fail(xhr.status === 403 ? 'GitHub is limiting requests right now. Try again in a little while.' : 'GitHub answered with error ' + xhr.status + '.');
+                return;
+            }
+            var data = null;
+            try {
+                data = JSON.parse(xhr.responseText);
+            } catch (e) {
+                data = null;
+            }
+            var latest = data && typeof data.tag_name === 'string' ? data.tag_name.replace(/^[^0-9]*/, '') : '';
+            if (!latest) {
+                fail('GitHub sent an answer this app could not read.');
+                return;
+            }
+            finished = true;
+            if (compareVersions(latest, mine) > 0) {
+                renderUpdate({
+                    state: 'available',
+                    title: 'Update available',
+                    sub: 'Version ' + latest + ' is out. You have ' + mine + '.',
+                    text: 'Scan a code with your phone. The GitHub release has the package file; the Apps2Samsung page installs the app on your TV.',
+                    release: true,
+                    install: true
+                });
+            } else {
+                renderUpdate({
+                    state: 'uptodate',
+                    title: 'You are up to date',
+                    sub: 'RTSP Viewer ' + mine + ' is the newest version.',
+                    text: compareVersions(latest, mine) < 0 ? 'The newest release on GitHub is ' + latest + '.' : ''
+                });
+            }
+        };
+        xhr.ontimeout = function () {
+            fail('GitHub did not answer in time. Check that the TV is connected to the internet.');
+        };
+        xhr.onerror = function () {
+            fail('GitHub could not be reached. Check that the TV is connected to the internet. The code below opens the releases page on your phone.');
+        };
+        xhr.send();
+    }
+
+    function handleUpdateKey(event) {
+        switch (event.keyCode) {
+            case KEY.ENTER:
+                if (updateState === 'error') {
+                    runUpdateCheck();
+                } else {
+                    leaveSubScreen();
+                }
+                break;
+            case KEY.RETURN:
+            case KEY.BLUE:
+                leaveSubScreen();
                 break;
             case KEY.EXIT:
                 exitApp();
@@ -836,6 +1400,10 @@
             var note = document.createElement('div');
             note.className = 'thumb-note';
             thumb.appendChild(note);
+            var streamInfo = document.createElement('div');
+            streamInfo.className = 'stream-badge hidden';
+            thumb.appendChild(streamInfo);
+            tile.badge = streamInfo;
             var info = document.createElement('div');
             info.className = 'tile-info';
             var title = document.createElement('div');
@@ -861,9 +1429,9 @@
             el.camGrid.appendChild(tile);
             camTiles.push(tile);
         });
+        refreshIdleInfo();
         el.camGrid.classList.toggle('editing', editMode);
-        el.camEdit.textContent = 'Manage cameras: ' + (editMode ? 'on' : 'off');
-        el.camLive.textContent = 'Live view: ' + liveSetting;
+        renderSettings();
         el.camEmpty.classList.toggle('hidden', cameras.length > 0);
         if (!cameras.length) {
             camZone = 'toolbar';
@@ -871,12 +1439,11 @@
         }
         camTile = Math.max(0, Math.min(cameras.length - 1, camTile));
         camPage = pageOf(camTile);
-        el.camView.textContent = 'View: ' + viewMode;
         layoutTiles();
         applyCamFocus();
     }
 
-    // ---- options for one camera (hold OK on its tile): edit, move, remove
+    // ---- options for one camera (hold OK on its tile): edit, duplicate, move, remove
 
     function openCameraMenu(index) {
         if (!cameras[index]) {
@@ -889,7 +1456,7 @@
     function menuItems() {
         return menu.step === 'remove'
             ? ['Yes, remove this camera', 'No, keep it']
-            : ['Edit camera', 'Move camera', 'Remove camera', 'Close'];
+            : ['Edit camera', 'Duplicate camera', 'Move camera', 'Remove camera', 'Close'];
     }
 
     function renderMenu() {
@@ -926,7 +1493,7 @@
                 removeCamera(index);
             } else {
                 menu.step = 'main';
-                menu.focus = 2;
+                menu.focus = 3;
                 renderMenu();
             }
             return;
@@ -936,8 +1503,11 @@
             openEditor(cameras[index]);
         } else if (choice === 1) {
             closeCameraMenu();
-            startMove(index);
+            duplicateCamera(index);
         } else if (choice === 2) {
+            closeCameraMenu();
+            startMove(index);
+        } else if (choice === 3) {
             menu.step = 'remove';
             menu.focus = 1;   // the safe answer is pre-selected
             renderMenu();
@@ -963,7 +1533,7 @@
             case KEY.RETURN:
                 if (menu.step === 'remove') {
                     menu.step = 'main';
-                    menu.focus = 2;
+                    menu.focus = 3;
                     renderMenu();
                 } else {
                     closeCameraMenu();
@@ -976,6 +1546,24 @@
                 return;
         }
         event.preventDefault();
+    }
+
+    // A copy right after the original, with the same address, login and settings. It does not connect on launch.
+    function duplicateCamera(index) {
+        var source = cameras[index];
+        if (!source) {
+            return;
+        }
+        var copy = {};
+        Object.keys(source).forEach(function (key) { copy[key] = source[key]; });
+        copy.id = newCameraId();
+        copy.name = cameraLabel(source) + ' copy';
+        cameras.splice(index + 1, 0, copy);
+        saveCameras();
+        camTile = index + 1;
+        camZone = 'grid';
+        pendingNotice = 'Added "' + copy.name + '". Hold OK on it to change its channel or address.';
+        showCameras();
     }
 
     function removeCamera(index) {
@@ -1122,18 +1710,18 @@
             tile.querySelector('.thumb').style.height = thumbH + 'px';
             tile.querySelector('.tile-info').style.height = mode.info + 'px';
         });
-        el.camGrid.className = 'cam-grid v' + viewMode + (editMode ? ' editing' : '');
+        el.camGrid.className = 'cam-grid v' + viewMode + (editMode ? ' editing' : '') + (focusGrow ? ' grow' : '');
         updatePageLabel();
     }
 
-    function cycleView() {
-        viewMode = VIEW_ORDER[(VIEW_ORDER.indexOf(viewMode) + 1) % VIEW_ORDER.length];
+    function cycleView(direction) {
+        viewMode = VIEW_ORDER[(VIEW_ORDER.indexOf(viewMode) + (direction || 1) + VIEW_ORDER.length) % VIEW_ORDER.length];
         try {
             window.localStorage.setItem(VIEW_KEY, viewMode);
         } catch (e) {
             // Storage unavailable: the choice lasts until the app closes.
         }
-        el.camView.textContent = 'View: ' + viewMode;
+        renderSettings();
         camPage = pageOf(camTile);
         layoutTiles();
         applyCamFocus();
@@ -1175,7 +1763,7 @@
         el.camEdit.classList.toggle('focused', camZone === 'toolbar' && camToolbar === 1);
         el.camLive.classList.toggle('focused', camZone === 'toolbar' && camToolbar === 2);
         el.camView.classList.toggle('focused', camZone === 'toolbar' && camToolbar === 3);
-        el.camAbout.classList.toggle('focused', camZone === 'toolbar' && camToolbar === 4);
+        el.camSettings.classList.toggle('focused', camZone === 'toolbar' && camToolbar === 4);
     }
 
     function moveCameraFocus(dx, dy) {
@@ -1215,7 +1803,7 @@
     function toggleEditMode() {
         editMode = !editMode;
         el.camGrid.classList.toggle('editing', editMode);
-        el.camEdit.textContent = 'Manage cameras: ' + (editMode ? 'on' : 'off');
+        renderSettings();
     }
 
     function activateCamera() {
@@ -1229,7 +1817,7 @@
             } else if (camToolbar === 3) {
                 cycleView();
             } else {
-                openAbout();
+                openSettings();
             }
             return;
         }
@@ -1242,6 +1830,709 @@
         } else {
             openPlayer(camTile);
         }
+    }
+
+    // ---- Probing: status and badge for every tile, not only the live one.
+    // The TV decodes one video at a time, but asking a camera "are you there, and what do you stream?" needs no
+    // decoder. RTSP cameras: the relay sends a DESCRIBE (no viewer slot is used on the camera). HTTP-FLV cameras:
+    // the app reads the first bytes of the stream, then hangs up. A camera that is live on a tile is skipped.
+
+    function SpsBits(nal) {
+        var out = [];
+        for (var i = 0; i < nal.length; i++) {
+            if (i >= 2 && nal[i] === 3 && nal[i - 1] === 0 && nal[i - 2] === 0) {
+                continue;   // emulation-prevention byte
+            }
+            out.push(nal[i]);
+        }
+        this.b = out;
+        this.pos = 0;
+    }
+    SpsBits.prototype.bit = function () {
+        var byte = this.b[this.pos >> 3];
+        if (byte === undefined) {
+            throw new Error('parameter set ends early');
+        }
+        var v = (byte >> (7 - (this.pos & 7))) & 1;
+        this.pos += 1;
+        return v;
+    };
+    SpsBits.prototype.bits = function (n) {
+        var v = 0;
+        for (var i = 0; i < n; i++) {
+            v = v * 2 + this.bit();
+        }
+        return v;
+    };
+    SpsBits.prototype.skip = function (n) { this.pos += n; };
+    SpsBits.prototype.ue = function () {
+        var zeros = 0;
+        while (this.bit() === 0) {
+            zeros += 1;
+            if (zeros > 32) {
+                throw new Error('bad exp-golomb');
+            }
+        }
+        return zeros ? Math.pow(2, zeros) - 1 + this.bits(zeros) : 0;
+    };
+    SpsBits.prototype.se = function () {
+        var k = this.ue();
+        return (k & 1) ? (k + 1) / 2 : -(k / 2);
+    };
+
+    function h264SpsSize(nal) {
+        var r = new SpsBits(nal);
+        r.skip(8);
+        var profile = r.bits(8);
+        r.skip(16);
+        r.ue();
+        var chroma = 1;
+        if ([100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].indexOf(profile) >= 0) {
+            chroma = r.ue();
+            if (chroma === 3) {
+                r.skip(1);
+            }
+            r.ue();
+            r.ue();
+            r.skip(1);
+            if (r.bit()) {
+                for (var i = 0; i < (chroma !== 3 ? 8 : 12); i++) {
+                    if (!r.bit()) {
+                        continue;
+                    }
+                    var last = 8;
+                    var next = 8;
+                    var size = i < 6 ? 16 : 64;
+                    for (var j = 0; j < size; j++) {
+                        if (next !== 0) {
+                            next = (last + r.se() + 256) % 256;
+                        }
+                        if (next !== 0) {
+                            last = next;
+                        }
+                    }
+                }
+            }
+        }
+        r.ue();
+        var pocType = r.ue();
+        if (pocType === 0) {
+            r.ue();
+        } else if (pocType === 1) {
+            r.skip(1);
+            r.se();
+            r.se();
+            var cycle = r.ue();
+            for (var c = 0; c < cycle; c++) {
+                r.se();
+            }
+        }
+        r.ue();
+        r.skip(1);
+        var widthMbs = r.ue() + 1;
+        var heightMaps = r.ue() + 1;
+        var frameMbsOnly = r.bit();
+        if (!frameMbsOnly) {
+            r.skip(1);
+        }
+        r.skip(1);
+        var left = 0;
+        var right = 0;
+        var top = 0;
+        var bottom = 0;
+        if (r.bit()) {
+            left = r.ue();
+            right = r.ue();
+            top = r.ue();
+            bottom = r.ue();
+        }
+        var unitX = (chroma === 0 || chroma === 3) ? 1 : 2;
+        var unitY = (chroma === 1 ? 2 : 1) * (2 - frameMbsOnly);
+        return {
+            width: widthMbs * 16 - unitX * (left + right),
+            height: (2 - frameMbsOnly) * heightMaps * 16 - unitY * (top + bottom)
+        };
+    }
+
+    function h265SpsSize(nal) {
+        var r = new SpsBits(nal);
+        r.skip(16);
+        r.skip(4);
+        var subLayers = r.bits(3);
+        r.skip(1);
+        r.skip(96);
+        var profilePresent = [];
+        var levelPresent = [];
+        for (var i = 0; i < subLayers; i++) {
+            profilePresent.push(r.bit());
+            levelPresent.push(r.bit());
+        }
+        if (subLayers > 0) {
+            r.skip(2 * (8 - subLayers));
+        }
+        for (var k = 0; k < subLayers; k++) {
+            if (profilePresent[k]) {
+                r.skip(88);
+            }
+            if (levelPresent[k]) {
+                r.skip(8);
+            }
+        }
+        r.ue();
+        var chroma = r.ue();
+        if (chroma === 3) {
+            r.skip(1);
+        }
+        var width = r.ue();
+        var height = r.ue();
+        if (r.bit()) {
+            var left = r.ue();
+            var right = r.ue();
+            var top = r.ue();
+            var bottom = r.ue();
+            width -= ((chroma === 1 || chroma === 2) ? 2 : 1) * (left + right);
+            height -= (chroma === 1 ? 2 : 1) * (top + bottom);
+        }
+        return { width: width, height: height };
+    }
+
+    // The start of an HTTP-FLV stream, as text with one character per byte (x-user-defined). Returns what it found:
+    // { codec: 'H264' | 'H265' | '', width, height, done }.
+    function parseFlvHead(text) {
+        var info = { codec: '', width: 0, height: 0, done: false };
+        var u8 = function (i) { return text.charCodeAt(i) & 0xff; };
+        var u16 = function (i) { return (u8(i) << 8) | u8(i + 1); };
+        var u24 = function (i) { return (u8(i) << 16) | (u8(i + 1) << 8) | u8(i + 2); };
+        if (text.length < 13 || text.substr(0, 3) !== 'FLV') {
+            return info;
+        }
+        var pos = 13;   // the 9-byte header and the first previous-tag-size
+        while (pos + 11 <= text.length) {
+            var type = u8(pos);
+            var size = u24(pos + 1);
+            var start = pos + 11;
+            var end = start + size;
+            if (end + 4 > text.length) {
+                break;   // this tag is not complete yet
+            }
+            try {
+                if (type === 18) {
+                    readFlvMetadata(text, start, end, info, u8);
+                } else if (type === 9 && size > 5) {
+                    readFlvVideoTag(start, u8, u16, info);
+                }
+            } catch (e) {
+                // A tag this reader does not understand: keep what was found.
+            }
+            pos = end + 4;
+            if (type === 9) {
+                info.done = true;   // the first picture's tag is the last thing worth reading
+                break;
+            }
+        }
+        return info;
+    }
+
+    function readFlvMetadata(text, start, end, info, u8) {
+        var number = function (name) {
+            var at = text.indexOf(name, start);
+            while (at >= 2 && at < end) {
+                var after = at + name.length;
+                if (((u8(at - 2) << 8) | u8(at - 1)) === name.length && u8(after) === 0 && after + 9 <= end) {
+                    var view = new DataView(new ArrayBuffer(8));
+                    for (var k = 0; k < 8; k++) {
+                        view.setUint8(k, u8(after + 1 + k));
+                    }
+                    return view.getFloat64(0);
+                }
+                at = text.indexOf(name, at + 1);
+            }
+            return 0;
+        };
+        info.width = Math.round(number('width')) || info.width;
+        info.height = Math.round(number('height')) || info.height;
+        var id = number('videocodecid');
+        info.codec = id === 7 ? 'H264' : (id === 12 ? 'H265' : info.codec);
+    }
+
+    function readFlvVideoTag(start, u8, u16, info) {
+        var first = u8(start);
+        var codec = '';
+        var packet;
+        if (first & 0x80) {   // enhanced FLV: a four-character codec name follows
+            var fourcc = String.fromCharCode(u8(start + 1), u8(start + 2), u8(start + 3), u8(start + 4));
+            codec = (fourcc === 'hvc1' || fourcc === 'hev1') ? 'H265' : (fourcc === 'avc1' ? 'H264' : '');
+            packet = first & 0x0f;
+        } else {
+            var id = first & 0x0f;
+            codec = id === 7 ? 'H264' : (id === 12 ? 'H265' : '');
+            packet = u8(start + 1);
+        }
+        info.codec = codec || info.codec;
+        if (packet !== 0 || info.width) {
+            return;   // not the codec setup record, or the size is already known from the metadata
+        }
+        var at = start + 5;
+        var bytes = function (from, length) {
+            var out = [];
+            for (var i = 0; i < length; i++) {
+                out.push(u8(from + i));
+            }
+            return out;
+        };
+        var size = null;
+        if (codec === 'H264') {
+            size = h264SpsSize(bytes(at + 8, u16(at + 6)));
+        } else if (codec === 'H265') {
+            var arrays = u8(at + 22);
+            var p = at + 23;
+            for (var a = 0; a < arrays && !size; a++) {
+                var nalType = u8(p) & 0x3f;
+                var count = u16(p + 1);
+                p += 3;
+                for (var n = 0; n < count; n++) {
+                    var length = u16(p);
+                    if (nalType === 33 && !size) {
+                        size = h265SpsSize(bytes(p + 2, length));
+                    }
+                    p += 2 + length;
+                }
+            }
+        }
+        if (size) {
+            info.width = size.width;
+            info.height = size.height;
+        }
+    }
+
+    function probeFlv(cam, cb) {
+        var opts = tileSettings(cam);
+        var finished = false;
+        var timer = null;
+        var xhr = new XMLHttpRequest();
+        function end(result) {
+            if (finished) {
+                return;
+            }
+            finished = true;
+            clearTimeout(timer);
+            try {
+                xhr.abort();
+            } catch (e) {
+                // Ignore.
+            }
+            cb(result);
+        }
+        function fromText() {
+            var info = parseFlvHead(xhr.responseText || '');
+            return { state: 'online', video: { codec: info.codec, width: info.width, height: info.height }, done: info.done };
+        }
+        timer = setTimeout(function () { end({ state: 'offline' }); }, PROBE_TIMEOUT_MS);
+        xhr.open('GET', buildStreamUrl(opts), true);
+        try {
+            xhr.overrideMimeType('text/plain; charset=x-user-defined');
+        } catch (e) {
+            // Without it the bytes are decoded as text and the size cannot be read; the camera is still seen.
+        }
+        xhr.onreadystatechange = function () {
+            if (finished) {
+                return;
+            }
+            if (xhr.readyState === 2 && xhr.status !== 200 && xhr.status !== 0) {
+                end({ state: 'online', code: 'http ' + xhr.status });   // answered, so it is there
+            } else if (xhr.readyState === 3 || xhr.readyState === 4) {
+                if (xhr.status === 0) {
+                    end({ state: 'offline' });
+                    return;
+                }
+                var found = fromText();
+                if (found.done || xhr.readyState === 4 || (xhr.responseText || '').length > 262144) {
+                    end(found);
+                }
+            }
+        };
+        xhr.onerror = function () { end({ state: 'offline' }); };
+        xhr.send();
+    }
+
+    function probeRtsp(cam, cb) {
+        relayRequest('POST', '/probe', {
+            host: cam.host,
+            port: parseInt(cam.rtspPort, 10) || 554,
+            user: cam.user,
+            pass: cam.password,
+            channel: cam.channel,
+            stream: 'sub',   // the stream the tile plays, so the badge matches what a live tile shows
+            path: cam.rtspPath
+        }, function (err, data, status) {
+            if (err) {
+                cb(null);
+            } else if (status === 404) {
+                relayCanProbe = false;   // an older relay that does not know /probe
+                cb(null);
+            } else {
+                cb(data && data.state ? data : null);
+            }
+        }, PROBE_TIMEOUT_MS + 2000);
+    }
+
+    function applyProbe(index, cam, result) {
+        if (!result) {
+            return;
+        }
+        if (result.state === 'online') {
+            var video = result.video;
+            markOnline(cam, video ? [resolutionName(video.height), codecName(video.codec)].filter(Boolean).join(' ') : '');
+        } else {
+            markOffline(cam);
+        }
+        showIdleInfo(index);
+    }
+
+    function stopProbing() {
+        probeRun += 1;
+        clearTimeout(probeTimer);
+    }
+
+    function startProbing() {
+        stopProbing();
+        if (currentView !== 'cameras' || (!onlineStatus && !streamBadge) || !cameras.length) {
+            return;
+        }
+        var run = probeRun;
+        probeTimer = setTimeout(function () { probeRound(run); }, PROBE_FIRST_MS);
+    }
+
+    // One pass over the cameras, one at a time, then the next pass after PROBE_MS.
+    function probeRound(run) {
+        var queue = [];
+        cameras.forEach(function (cam, index) {
+            if (cam.host) {
+                queue.push(index);
+            }
+        });
+        var again = function () {
+            if (run === probeRun) {
+                probeTimer = setTimeout(function () { probeRound(run); }, PROBE_MS);
+            }
+        };
+        var needsRelay = queue.some(function (i) { return cameras[i].mode === 'rtsp'; });
+        var go = function () {
+            (function next() {
+                if (run !== probeRun || currentView !== 'cameras') {
+                    return;
+                }
+                if (!queue.length) {
+                    again();
+                    return;
+                }
+                var index = queue.shift();
+                var cam = cameras[index];
+                if (!cam || liveTiles.some(function (e) { return e.index === index; }) || (cam.mode === 'rtsp' && !relayCanProbe)) {
+                    next();
+                    return;
+                }
+                var done = function (result) {
+                    if (run !== probeRun || !cameras[index] || cameras[index].id !== cam.id) {
+                        return;
+                    }
+                    applyProbe(index, cam, result);
+                    setTimeout(next, PROBE_GAP_MS);
+                };
+                if (cam.mode === 'rtsp') {
+                    probeRtsp(cam, done);
+                } else {
+                    probeFlv(cam, done);
+                }
+            }());
+        };
+        if (needsRelay) {
+            relayCanProbe = true;
+            ensureRelay(function (err) {
+                if (run !== probeRun) {
+                    return;
+                }
+                if (err) {
+                    relayCanProbe = false;   // no relay on this TV or it did not start: HTTP-FLV cameras are still probed
+                }
+                go();
+            });
+        } else {
+            go();
+        }
+    }
+
+    // ---- Settings: an overlay that slides in from the right over the camera screen
+
+    // type: 'switch' (on / off), 'select' (a dropdown list), or 'action'. Check for updates and About sit at the bottom.
+    var SETTINGS_ITEMS = [
+        { id: 'grow', label: 'Focus grow', type: 'switch' },
+        { id: 'online', label: 'Online status', type: 'switch' },
+        { id: 'badge', label: 'Stream badge', type: 'switch' },
+        { id: 'launch', label: 'Open camera on launch', type: 'select' },
+        { id: 'update', label: 'Check for updates', type: 'action', gap: true },
+        { id: 'about', label: 'About', type: 'action' }
+    ];
+    var MENU_ROWS = 6;              // how many options the dropdown shows at once
+
+    function onOff(flag) {
+        return flag ? 'on' : 'off';
+    }
+
+    function settingValue(id) {
+        switch (id) {
+            case 'grow': return onOff(focusGrow);
+            case 'online': return onOff(onlineStatus);
+            case 'badge': return onOff(streamBadge);
+            case 'launch': return launchLabel();
+            default: return '';
+        }
+    }
+
+    // The toolbar buttons that show a setting, and the Settings panel.
+    // off, then each camera by name. A camera that was removed counts as off.
+    function launchLabel() {
+        for (var i = 0; i < cameras.length; i++) {
+            if (cameras[i].id === launchCameraId) {
+                return cameraLabel(cameras[i]);
+            }
+        }
+        return 'off';
+    }
+
+    // The dropdown behind "Open camera on launch": Off, then each camera by name.
+    function launchOptions() {
+        return [{ id: '', label: 'Off' }].concat(cameras.map(function (cam) {
+            return { id: cam.id, label: cameraLabel(cam) };
+        }));
+    }
+
+    function openLaunchMenu() {
+        var options = launchOptions();
+        launchFocus = 0;
+        options.forEach(function (option, i) {
+            if (option.id === launchCameraId) {
+                launchFocus = i;
+            }
+        });
+        launchOpen = true;
+        renderSettings();
+    }
+
+    function chooseLaunch(i) {
+        var option = launchOptions()[i];
+        if (option) {
+            launchCameraId = option.id;
+            saveLaunch();
+        }
+        launchOpen = false;
+        renderSettings();
+    }
+
+    function renderLaunchMenu() {
+        var options = launchOptions();
+        var first = Math.max(0, Math.min(options.length - MENU_ROWS, launchFocus - 2));
+        var menu = document.createElement('div');
+        menu.className = 'set-menu';
+        menu.setAttribute('id', 'set-menu');
+        options.forEach(function (option, i) {
+            if (i < first || i >= first + MENU_ROWS) {
+                return;
+            }
+            var row = document.createElement('div');
+            row.className = 'set-option' + (i === launchFocus ? ' focused' : '') + (option.id === launchCameraId ? ' chosen' : '');
+            row.setAttribute('id', 'set-option-' + i);
+            row.textContent = option.label;
+            row.addEventListener('click', function (event) {
+                event.stopPropagation();
+                chooseLaunch(i);
+            });
+            menu.appendChild(row);
+        });
+        if (first > 0 || first + MENU_ROWS < options.length) {
+            var more = document.createElement('div');
+            more.className = 'set-more';
+            more.textContent = (first > 0 ? '▲ ' : '') + (first + MENU_ROWS < options.length ? '▼ ' : '') + options.length + ' choices';
+            menu.appendChild(more);
+        }
+        return menu;
+    }
+
+    function renderSettings() {
+        el.camEdit.textContent = 'Manage cameras: ' + onOff(editMode);
+        el.camLive.textContent = 'Live view: ' + liveSetting;
+        el.camView.textContent = 'View: ' + viewMode;
+        el.settingsItems.innerHTML = '';
+        SETTINGS_ITEMS.forEach(function (item, i) {
+            if (item.gap) {
+                var gap = document.createElement('div');
+                gap.className = 'set-gap';
+                el.settingsItems.appendChild(gap);
+            }
+            var row = document.createElement('div');
+            row.className = 'set-item ' + item.type + (settingsOpen && i === settingsFocus && !launchOpen ? ' focused' : '') +
+                (item.id === 'launch' && launchOpen ? ' open' : '');
+            row.setAttribute('id', 'set-' + item.id);
+            var label = document.createElement('span');
+            label.className = 'set-label';
+            label.textContent = item.label;
+            row.appendChild(label);
+            if (item.type === 'switch') {
+                // A switch: green with a tick and the knob on the right when on; grey with a cross and the knob on the left when off.
+                var sw = document.createElement('span');
+                sw.className = 'sw ' + settingValue(item.id);
+                var icon = document.createElement('span');
+                icon.className = 'sw-icon';
+                var knob = document.createElement('span');
+                knob.className = 'knob';
+                sw.appendChild(icon);
+                sw.appendChild(knob);
+                row.appendChild(sw);
+            } else {
+                var value = document.createElement('span');
+                value.className = 'set-value';
+                value.textContent = settingValue(item.id);
+                row.appendChild(value);
+            }
+            row.addEventListener('click', function () {
+                settingsFocus = i;
+                changeSetting(i, 1);
+            });
+            el.settingsItems.appendChild(row);
+            if (item.id === 'launch' && launchOpen) {
+                el.settingsItems.appendChild(renderLaunchMenu());
+            }
+        });
+    }
+
+    // keepPlace: coming back from About or Check for updates, the highlight stays where it was
+    function openSettings(keepPlace) {
+        if (currentView !== 'cameras') {
+            return;
+        }
+        if (keepPlace !== true) {
+            settingsFocus = 0;
+        }
+        settingsOpen = true;
+        renderSettings();
+        el.settings.classList.remove('hidden');
+        void el.settings.offsetWidth;   // let the browser place the panel off screen first, so it slides in
+        el.settings.classList.add('open');
+    }
+
+    function closeSettings() {
+        settingsOpen = false;
+        launchOpen = false;
+        el.settings.classList.remove('open');
+        el.settings.classList.add('hidden');
+    }
+
+    // direction: 1 (right / OK) or -1 (left)
+    function changeSetting(i, direction) {
+        var id = SETTINGS_ITEMS[i].id;
+        if (id === 'grow') {
+            focusGrow = !focusGrow;
+            saveFlag(GROW_KEY, focusGrow);
+            layoutTiles();
+        } else if (id === 'online') {
+            onlineStatus = !onlineStatus;
+            saveFlag(ONLINE_KEY, onlineStatus);
+            liveTiles.forEach(function (entry) {
+                if (entry.live) {
+                    showTileStatus(entry);
+                } else if (entry.failed) {
+                    showOfflineLine(entry);
+                }
+            });
+            refreshIdleInfo();
+            startProbing();
+        } else if (id === 'badge') {
+            streamBadge = !streamBadge;
+            saveFlag(BADGE_KEY, streamBadge);
+            liveTiles.forEach(updateBadge);
+            refreshIdleInfo();
+            startProbing();
+        } else if (id === 'launch') {
+            if (direction === 1) {
+                openLaunchMenu();   // the list opens under the item; it is picked from there
+            }
+            return;
+        } else if (direction === 1 && id === 'update') {
+            openUpdate(true);
+            return;
+        } else if (direction === 1 && id === 'about') {
+            openAbout(true);
+            return;
+        }
+        renderSettings();
+    }
+
+    // The dropdown is open: ▲▼ choose, OK picks, RETURN closes just the list.
+    function handleLaunchMenuKey(event) {
+        var count = launchOptions().length;
+        switch (event.keyCode) {
+            case KEY.UP:
+                launchFocus = (launchFocus + count - 1) % count;
+                renderSettings();
+                break;
+            case KEY.DOWN:
+                launchFocus = (launchFocus + 1) % count;
+                renderSettings();
+                break;
+            case KEY.ENTER:
+                chooseLaunch(launchFocus);
+                break;
+            case KEY.LEFT:
+            case KEY.RETURN:
+            case KEY.RED:
+                launchOpen = false;
+                renderSettings();
+                break;
+            case KEY.EXIT:
+                exitApp();
+                break;
+            default:
+                return;
+        }
+        event.preventDefault();
+    }
+
+    function handleSettingsKey(event) {
+        if (launchOpen) {
+            handleLaunchMenuKey(event);
+            return;
+        }
+        var count = SETTINGS_ITEMS.length;
+        switch (event.keyCode) {
+            case KEY.UP:
+                settingsFocus = (settingsFocus + count - 1) % count;
+                renderSettings();
+                break;
+            case KEY.DOWN:
+                settingsFocus = (settingsFocus + 1) % count;
+                renderSettings();
+                break;
+            case KEY.LEFT:
+                changeSetting(settingsFocus, -1);
+                break;
+            case KEY.RIGHT:
+            case KEY.ENTER:
+                changeSetting(settingsFocus, 1);
+                break;
+            case KEY.RETURN:
+            case KEY.RED:
+                closeSettings();
+                break;
+            case KEY.BLUE:
+                openAbout(true);
+                break;
+            case KEY.EXIT:
+                exitApp();
+                break;
+            default:
+                return;
+        }
+        event.preventDefault();
     }
 
     // ---- live video on the tiles
@@ -1270,17 +2561,160 @@
         return liveSetting === 'focus' ? 1 : Math.min(parseInt(liveSetting, 10), decoderCap);
     }
 
-    function cycleLive() {
-        liveSetting = LIVE_CHOICES[(LIVE_CHOICES.indexOf(liveSetting) + 1) % LIVE_CHOICES.length];
+    function cycleLive(direction) {
+        liveSetting = LIVE_CHOICES[(LIVE_CHOICES.indexOf(liveSetting) + (direction || 1) + LIVE_CHOICES.length) % LIVE_CHOICES.length];
         decoderCap = 99;
         try {
             window.localStorage.setItem(LIVE_KEY, liveSetting);
         } catch (e) {
             // Storage unavailable: the choice lasts until the app closes.
         }
-        el.camLive.textContent = 'Live view: ' + liveSetting;
+        renderSettings();
         el.camMessage.textContent = '';
         startLiveTiles();
+    }
+
+    // ---- stream badge ("1080p H.264") and online status on live tiles
+
+    function codecName(codec) {
+        var text = String(codec || '');
+        if (/265|hevc|hvc1|hev1/i.test(text)) {
+            return 'H.265';
+        }
+        return /264|avc/i.test(text) ? 'H.264' : '';
+    }
+
+    function resolutionName(height) {
+        if (!height) {
+            return '';
+        }
+        return height >= 2160 ? '4K' : height + 'p';
+    }
+
+    function updateBadge(entry) {
+        var badge = entry.tile && entry.tile.badge;
+        if (!badge) {
+            return;
+        }
+        var text = '';
+        if (streamBadge && entry.live) {
+            text = [resolutionName(entry.video ? entry.video.videoHeight : 0), entry.codec].filter(Boolean).join(' ');
+        }
+        badge.textContent = text;
+        badge.classList.toggle('hidden', !text);
+        badge.classList.remove('stale');
+        var cam = text ? tileCamera(entry) : null;
+        if (cam && seen[cam.id]) {
+            seen[cam.id].b = text;   // the last known stream, shown on this tile while it is not live
+        }
+    }
+
+    function tileCamera(entry) {
+        var cam = cameras[entry.index];
+        return cam && cam.id === entry.camId ? cam : null;
+    }
+
+    // The line under a live picture: online, with the picture size and seconds played (the seconds prove that
+    // the stream runs, even on a TV that plays the video without drawing it).
+    function showTileStatus(entry) {
+        var video = entry.video;
+        var line = entry.tile.liveLine;
+        if (!line) {
+            return;
+        }
+        line.className = 'tile-live';
+        line.textContent = onlineStatus && video
+            ? '● Online · ' + video.videoWidth + 'x' + video.videoHeight + ' · ' + Math.round(video.currentTime || 0) + ' s'
+            : '';
+    }
+
+    // "Offline since 14:32" under a tile whose camera did not answer.
+    function showOfflineLine(entry) {
+        var line = entry.tile.liveLine;
+        var cam = tileCamera(entry);
+        var info = cam ? seen[cam.id] : null;
+        if (!line) {
+            return;
+        }
+        line.className = 'tile-live off';
+        line.textContent = onlineStatus && info && info.s === 'off' ? 'Offline since ' + clockText(info.t) : '';
+    }
+
+    function markOnline(cam, badge) {
+        var now = Date.now();
+        var info = seen[cam.id];
+        if (!info || info.s !== 'on') {
+            seen[cam.id] = info = { s: 'on', t: now, b: info && info.b };
+        }
+        info.l = now;
+        if (badge) {
+            info.b = badge;
+        }
+        if (now - lastSeenSave > SEEN_SAVE_MS) {
+            saveSeen();
+        }
+    }
+
+    function noteOnline(entry) {
+        var cam = tileCamera(entry);
+        if (cam) {
+            markOnline(cam);
+        }
+    }
+
+    // The camera did not answer. It has been offline since it was last seen online; a camera never seen
+    // online is offline since the first failed attempt. The time is kept while it stays offline, and across restarts.
+    function markOffline(cam) {
+        var info = seen[cam.id];
+        if (!info || info.s !== 'off') {
+            seen[cam.id] = { s: 'off', t: info && info.s === 'on' ? (info.l || info.t) : Date.now(), b: info && info.b };
+            saveSeen();
+        }
+    }
+
+    function noteOffline(entry) {
+        var cam = tileCamera(entry);
+        if (!cam) {
+            return;
+        }
+        markOffline(cam);
+        showOfflineLine(entry);
+    }
+
+    // A tile that is not live right now (focus mode, over the live limit, live view off, or between pictures)
+    // still shows what is known: the last stream badge, and when the camera was last seen online or
+    // since when it has been offline. These come from the last time it was live, so they can be out of date.
+    function showIdleInfo(index) {
+        var tile = camTiles[index];
+        var cam = cameras[index];
+        if (!tile || !cam || !tile.liveLine || liveTiles.some(function (e) { return e.index === index; })) {
+            return;
+        }
+        var info = seen[cam.id];
+        var parts = [];
+        var off = false;
+        if (tile.querySelector('.snap')) {
+            parts.push('◐ last picture');
+        }
+        if (onlineStatus && info) {
+            if (info.s === 'off') {
+                parts.push('Offline since ' + clockText(info.t));
+                off = true;
+            } else if (info.s === 'on') {
+                // Checked within the last couple of rounds: online. Otherwise say when it was last seen.
+                parts.push(Date.now() - (info.l || info.t) < PROBE_MS * 2.5 ? '● Online' : 'Last seen ' + clockText(info.l || info.t));
+            }
+        }
+        tile.liveLine.className = 'tile-live' + (off ? ' off' : '');
+        tile.liveLine.textContent = parts.join(' · ');
+        var text = streamBadge && info && info.b ? info.b : '';
+        tile.badge.textContent = text;
+        tile.badge.classList.toggle('hidden', !text);
+        tile.badge.classList.toggle('stale', !!text);
+    }
+
+    function refreshIdleInfo() {
+        camTiles.forEach(function (tile, index) { showIdleInfo(index); });
     }
 
     function setThumbNote(tile, text) {
@@ -1300,8 +2734,17 @@
         clearTimeout(entry.watch);
         clearInterval(entry.poll);
         clearInterval(entry.stat);
+        if (entry.live) {
+            noteOnline(entry);
+            saveSeen();   // when it was last seen online survives a restart
+        }
         if (entry.tile && entry.tile.liveLine) {
+            entry.tile.liveLine.className = 'tile-live';
             entry.tile.liveLine.textContent = '';
+        }
+        if (entry.tile && entry.tile.badge) {
+            entry.live = false;
+            updateBadge(entry);
         }
         if (entry.player) {
             try {
@@ -1420,6 +2863,7 @@
             tile.classList.remove('has-thumb');
             setThumbNote(tile, '');
         });
+        refreshIdleInfo();
         if (currentView !== 'cameras' || !limit) {
             return;
         }
@@ -1449,7 +2893,8 @@
         });
     }
 
-    function liveFail(entry, reason) {
+    // offline: the camera itself did not answer (as opposed to the TV being unable to show it).
+    function liveFail(entry, reason, offline) {
         entry.failed = true;
         releaseTilePlayer(entry);
         if (entry.relay) {
@@ -1458,6 +2903,9 @@
         }
         entry.tile.classList.remove('has-thumb');
         setThumbNote(entry.tile, 'No live view · ' + reason);
+        if (offline) {
+            noteOffline(entry);
+        }
     }
 
     // The TV could not decode one more stream: remember how many it managed.
@@ -1480,7 +2928,7 @@
         } catch (e) {
             // Storage unavailable: lasts until the app closes.
         }
-        el.camLive.textContent = 'Live view: focus';
+        renderSettings();
         el.camMessage.textContent = 'This TV plays one live video at a time: the highlighted camera is live.';
         camTiles.forEach(function (tile) {
             var live = liveTiles.some(function (e) { return e.tile === tile && e.live; });
@@ -1530,9 +2978,6 @@
         thumb.insertBefore(canvas, thumb.firstChild);
         tile.classList.add('has-thumb');
         setThumbNote(tile, '');
-        if (tile.liveLine) {
-            tile.liveLine.textContent = '◐ last picture';
-        }
     }
 
     function closeEntry(entry) {
@@ -1570,6 +3015,7 @@
             }
         });
         liveTiles = [];
+        refreshIdleInfo();
         var tile = camTiles[index];
         var cam = cameras[index];
         if (!tile || !cam || !cam.host) {
@@ -1589,7 +3035,7 @@
         if (!cam || !tile) {
             return;
         }
-        var entry = { tile: tile, index: index, slot: 't' + index, player: null, video: null, relay: false, live: false };
+        var entry = { tile: tile, index: index, camId: cam.id, slot: 't' + index, player: null, video: null, relay: false, live: false, codec: '' };
         liveTiles.push(entry);
         lastLiveIndex = index;
         setLiveGuard(true);
@@ -1647,11 +3093,13 @@
                 return;
             }
             if (st.state === 'error') {
-                liveFail(entry, st.errorCode === 'auth' ? 'wrong login' : (st.errorCode === 'unreachable' ? 'unreachable' : 'camera error'));
+                liveFail(entry, st.errorCode === 'auth' ? 'wrong login' : (st.errorCode === 'unreachable' ? 'unreachable' : 'camera error'),
+                    st.errorCode === 'unreachable' || st.errorCode === 'closed');
                 return;
             }
             if (st.state === 'playing') {
                 var codec = st.video ? st.video.codec : '';
+                entry.codec = codecName(codec);
                 if (!mseCanPlay(codec)) {
                     liveFail(entry, codec === 'H265' ? 'H.265 not supported here' : 'cannot decode');
                     return;
@@ -1660,7 +3108,7 @@
                 return;
             }
             if (Date.now() - since > LIVE_TIMEOUT_MS) {
-                liveFail(entry, 'no video');
+                liveFail(entry, 'no video', true);
                 return;
             }
             setTimeout(function () { waitForTileStream(run, entry, since); }, 500);
@@ -1693,11 +3141,9 @@
         // A line under the picture, outside the video area, so it is readable even if the TV
         // plays the video without drawing it: size and seconds played prove the stream runs.
         var showStats = function () {
-            var video = entry.video;
-            if (video && entry.tile.liveLine) {
-                entry.tile.liveLine.textContent = '● live ' + video.videoWidth + 'x' + video.videoHeight +
-                    ' · ' + Math.round(video.currentTime || 0) + ' s';
-            }
+            noteOnline(entry);
+            showTileStatus(entry);
+            updateBadge(entry);
         };
         showStats();
         entry.stat = setInterval(showStats, 1000);
@@ -1734,6 +3180,12 @@
                 hasAudio: false
             }, MPEGTS_CONFIG);
             entry.player.attachMediaElement(video);
+            if (window.mpegts.Events.MEDIA_INFO) {
+                entry.player.on(window.mpegts.Events.MEDIA_INFO, function (info) {
+                    entry.codec = codecName(info && info.videoCodec);
+                    updateBadge(entry);
+                });
+            }
             entry.player.on(window.mpegts.Events.ERROR, function (errType, errDetail) {
                 if (run !== liveRun || entry.video !== video) {
                     return;
@@ -1741,7 +3193,7 @@
                 if (errType === 'MediaError') {
                     liveDecoderLimit(entry);
                 } else {
-                    liveFail(entry, 'stream error (' + errType + (errDetail ? ': ' + errDetail : '') + ')');
+                    liveFail(entry, 'stream error (' + errType + (errDetail ? ': ' + errDetail : '') + ')', errType === 'NetworkError');
                 }
             });
             var onVideoError = function () {
@@ -1834,7 +3286,7 @@
         var problem = validateSettings();
         if (problem) {
             openEditor(cam);
-            showSetupMessage(problem);
+            flagField(problem.fields, problem.message);
             return;
         }
         mseFailedForRelay = false;
@@ -2048,10 +3500,10 @@
 
     // ------------------------------------------------------------------ relay service (RTSP mode)
 
-    function relayRequest(method, path, body, cb) {
+    function relayRequest(method, path, body, cb, timeoutMs) {
         var xhr = new XMLHttpRequest();
         xhr.open(method, RELAY_BASE + path, true);
-        xhr.timeout = 4000;
+        xhr.timeout = timeoutMs || 4000;
         xhr.onreadystatechange = function () {
             if (xhr.readyState !== 4) {
                 return;
@@ -2532,6 +3984,12 @@
             return;
         }
 
+        if (testBusy && event.keyCode === KEY.RETURN) {
+            cancelTest();   // the first RETURN stops the test; the next one leaves the form
+            event.preventDefault();
+            return;
+        }
+
         if (deleteArmed && !(event.keyCode === KEY.ENTER && focusedRow.getAttribute('data-action') === 'delete')) {
             disarmDelete();
         }
@@ -2565,6 +4023,10 @@
     }
 
     function handleCameraKey(event) {
+        if (settingsOpen) {
+            handleSettingsKey(event);
+            return;
+        }
         if (menu) {
             handleMenuKey(event);
             return;
@@ -2594,6 +4056,9 @@
                 break;
             case KEY.CH_DOWN:
                 changePage(-1);
+                break;
+            case KEY.RED:
+                openSettings();
                 break;
             case KEY.BLUE:
                 openAbout();
@@ -2659,7 +4124,7 @@
         }
         // On a camera tile OK is "tap = watch, hold = options": decided on release, or when the hold time is up.
         // Until the TV has delivered any key release, OK keeps acting at once, so nothing can get stuck.
-        if (event.keyCode === KEY.ENTER && keyupSeen && currentView === 'cameras' && !menu && !moveState &&
+        if (event.keyCode === KEY.ENTER && keyupSeen && currentView === 'cameras' && !menu && !moveState && !settingsOpen &&
                 !editMode && camZone === 'grid' && cameras[camTile]) {
             event.preventDefault();
             enterDown = true;
@@ -2667,7 +4132,7 @@
             holdFired = false;
             clearTimeout(holdTimer);
             holdTimer = setTimeout(function () {
-                if (enterDown && currentView === 'cameras' && !menu && !moveState && cameras[camTile]) {
+                if (enterDown && currentView === 'cameras' && !menu && !moveState && !settingsOpen && cameras[camTile]) {
                     holdFired = true;
                     openCameraMenu(camTile);
                 }
@@ -2678,6 +4143,8 @@
             handlePlayerKey(event);
         } else if (currentView === 'about') {
             handleAboutKey(event);
+        } else if (currentView === 'update') {
+            handleUpdateKey(event);
         } else if (currentView === 'cameras') {
             handleCameraKey(event);
         } else {
@@ -2695,7 +4162,7 @@
         var wasHold = holdFired;
         holdFired = false;
         event.preventDefault();
-        if (!wasHold && currentView === 'cameras' && !menu && !moveState) {
+        if (!wasHold && currentView === 'cameras' && !menu && !moveState && !settingsOpen) {
             activateCamera();
         }
     });
@@ -2716,20 +4183,26 @@
     });
     el.camAdd.addEventListener('click', function () { openEditor(null); });
     el.camEdit.addEventListener('click', toggleEditMode);
-    el.camLive.addEventListener('click', cycleLive);
+    el.camLive.addEventListener('click', function () { cycleLive(); });
+    el.camView.addEventListener('click', function () { cycleView(); });
+    el.camSettings.addEventListener('click', function () { openSettings(); });
+    el.settings.addEventListener('click', function (event) {
+        if (event.target === el.settings) {
+            closeSettings();   // a click outside the panel
+        }
+    });
     el.showPass.addEventListener('click', function (event) {
         event.stopPropagation();   // ticking the box must not also start editing the password
         toggleShowPassword();
     });
-    el.camView.addEventListener('click', cycleView);
-    el.camAbout.addEventListener('click', openAbout);
-    el.about.addEventListener('click', showCameras);
+    el.about.addEventListener('click', leaveSubScreen);
+    el.update.addEventListener('click', leaveSubScreen);
     el.overlay.addEventListener('click', toggleOverlay);
     el.video.addEventListener('click', toggleOverlay);
 
     function registerTvKeys() {
         try {
-            ['MediaPlay', 'MediaPause', 'MediaPlayPause', 'MediaStop', 'ChannelUp', 'ChannelDown', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue']
+            ['MediaPlay', 'MediaPause', 'MediaPlayPause', 'MediaStop', 'ChannelUp', 'ChannelDown', 'ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue']
                 .forEach(function (name) {
                     window.tizen.tvinputdevice.registerKey(name);
                 });
@@ -2740,7 +4213,7 @@
 
     // Free the decoder (and the camera's viewer slot) when the app goes to the
     // background; reconnect when it comes back.
-    window.addEventListener('pagehide', function () { setLiveGuard(false); });
+    window.addEventListener('pagehide', function () { setLiveGuard(false); saveSeen(); });
 
     document.addEventListener('visibilitychange', function () {
         if (currentView === 'cameras') {
@@ -2781,10 +4254,14 @@
             showCameras();
             document.body.classList.add('ready');   // start-up is done (the screen tests wait for this)
 
-            // A camera set to connect on launch goes straight to its picture; RETURN then lands on the list.
+            // The camera chosen in Settings goes straight to its picture; RETURN then lands on the list.
+            if (launchCameraId === null) {
+                launchCameraId = info.legacyLaunch || '';
+                saveLaunch();
+            }
             var autoIndex = -1;
             cameras.forEach(function (cam, index) {
-                if (autoIndex < 0 && cam.autoconnect === 'on' && cam.host) {
+                if (autoIndex < 0 && cam.id === launchCameraId && cam.host) {
                     autoIndex = index;
                 }
             });
